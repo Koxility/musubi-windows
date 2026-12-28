@@ -1,13 +1,12 @@
-//! Lokale Attrappen von Jellyfin und AniList, um die GUI ohne echte Server zu starten.
+//! Local stand-ins for Jellyfin, AniList and Kura, to start the GUI without real servers.
 //!
 //! ```text
 //! cargo run -p musubi-core --example demo_backend
 //! ```
-//! Gibt die URLs aus und läuft, bis es beendet wird. Jedes Passwort wird akzeptiert.
+//! Prints the URLs and runs until it is ended. Any password is accepted.
 //!
-//! Mit `--login` meldet es zusätzlich das Profil unter den üblichen XDG-Pfaden an beiden Attrappen
-//! an. Zusammen mit eigenen `XDG_*`-Verzeichnissen startet die GUI so direkt mit Inhalt, etwa für
-//! Bildschirmfotos.
+//! With `--login` it also logs the user's own profile in to all of them, so the GUI starts
+//! right with content, for example for screenshots. This replaces the logins there.
 //!
 //! With `--update` it also stands in for GitHub and announces a newer release. Point
 //! `MUSUBI_DEV_UPDATE_ENDPOINT` at the printed `UPDATE` URL to see the update button.
@@ -1007,10 +1006,10 @@ async fn kura() -> MockServer {
     server
 }
 
-/// Logs the profile under the XDG paths in to all mock servers.
+/// Logs the profile of this user in to all mock servers.
 async fn login(jellyfin: &str, anilist: &str, kura: &str) {
     use musubi_core::{Core, CoreOptions, Paths};
-    let paths = Paths::resolve().expect("XDG paths resolve");
+    let paths = Paths::resolve().expect("the profile resolves");
     let options = CoreOptions {
         anilist_endpoint: Some(anilist.to_owned()),
         ..CoreOptions::default()

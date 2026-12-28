@@ -6,16 +6,18 @@
 
 **Watch anime from your Jellyfin server. Your AniList keeps itself up to date.**
 
-[![Latest release](https://img.shields.io/github/v/release/Koxility/musubi?label=release&color=3b82f6)](https://github.com/Koxility/musubi/releases/latest)
+[![Latest release](https://img.shields.io/github/v/release/Koxility/musubi-windows?label=release&color=3b82f6)](https://github.com/Koxility/musubi-windows/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
-![Platform: Linux x86_64](https://img.shields.io/badge/platform-Linux%20x86__64-green)
+![Platform: Windows 10 and 11](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-green)
 ![Rust 1.95+](https://img.shields.io/badge/rust-1.95%2B-green)
 
 [Install](#installation) · [Getting started](#getting-started) · [Using Musubi](#using-musubi) · [Configuration](#configuration) · [Documentation](#documentation)
 
 </div>
 
-Musubi (結び, "knot, connection") is a desktop app for Linux that ties two things together: the anime on your [Jellyfin](https://jellyfin.org) server and your lists on [AniList](https://anilist.co). You watch in the built-in player, and every episode you finish is counted on AniList without you doing anything.
+Musubi (結び, "knot, connection") is a desktop app for Windows that ties two things together: the anime on your [Jellyfin](https://jellyfin.org) server and your lists on [AniList](https://anilist.co). You watch in the built-in player, and every episode you finish is counted on AniList without you doing anything.
+
+On Linux? That version lives in [Koxility/musubi](https://github.com/Koxility/musubi).
 
 ## Features
 
@@ -25,7 +27,7 @@ Musubi (結び, "knot, connection") is a desktop app for Linux that ties two thi
 - Your library as a grid or a list, with search, filters for genre, year, status and type, and a page per title with seasons and episodes. A heart on that page marks a Jellyfin favorite, and your favorites have their own tab.
 - A built-in player inside the window: resume, next and previous episode, autoplay, audio and subtitle track switching, styled ASS subtitles.
 - Preview pictures while you seek, if your server has them.
-- Media keys and your desktop's media controls work, and the screen stays on while a video plays.
+- Media keys and the media controls of Windows work, and the screen stays on while a video plays.
 - A button to skip intros, recaps and credits, or skipping them automatically.
 
 **Track** — everything around AniList, marked teal.
@@ -49,82 +51,32 @@ Musubi (結び, "knot, connection") is a desktop app for Linux that ties two thi
 
 ## Requirements
 
-- Linux on x86_64
+- Windows 10 (version 1809 or newer) or Windows 11, 64-bit x86
 - A Jellyfin server you can log in to
 - An AniList account
-- GStreamer with its plugin sets, for playback
 
 ## Installation
 
-Pick one of the three ways. On Arch and its derivatives, the package is the best choice: pacman pulls in GStreamer, tracks Musubi's files and removes it cleanly.
+### Setup
 
-### Arch Linux, CachyOS and derivatives
+1. Download [**musubi-x86_64-setup.exe**](https://github.com/Koxility/musubi-windows/releases/latest/download/musubi-x86_64-setup.exe).
+2. Run it. It installs Musubi for your user, needs no administrator, and brings everything for playback along.
 
-The repository has a `PKGBUILD` at its root that builds the checkout. Clone it and run `makepkg` there; it installs the build dependencies and GStreamer, builds Musubi and installs it with pacman into `/usr/bin`, with its launcher entry and icon:
+The setup is not signed yet, so Windows may show *Windows protected your PC*. Click *More info*, then *Run anyway*. To make sure the file is the one from this page, compare its checksum with the [published one](https://github.com/Koxility/musubi-windows/releases/latest/download/musubi-x86_64-setup.exe.sha256):
 
-```bash
-git clone https://github.com/Koxility/musubi.git
+```powershell
+Get-FileHash musubi-x86_64-setup.exe
 ```
 
-```bash
-cd musubi && makepkg -si
-```
-
-To update, press *Update* in Musubi's settings, or run `git pull` and `makepkg -si` again in the clone. `sudo pacman -R musubi` removes Musubi.
-
-If you installed Musubi with `install.sh` before, remove that copy first, or its launcher entry and `~/.local/bin/musubi` keep starting the old version: `packaging/install.sh --uninstall` in the clone does it.
-
-### Prebuilt binary
-
-For any other distribution on x86_64. First install GStreamer, which Musubi needs for playback.
-
-Debian and Ubuntu:
-
-```bash
-sudo apt install gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
-```
-
-Then download the latest release, check it and install it:
-
-```bash
-curl -fLO https://github.com/Koxility/musubi/releases/latest/download/musubi-x86_64-linux.tar.gz
-curl -fLO https://github.com/Koxility/musubi/releases/latest/download/musubi-x86_64-linux.tar.gz.sha256
-sha256sum -c musubi-x86_64-linux.tar.gz.sha256
-```
-
-```bash
-tar xzf musubi-x86_64-linux.tar.gz && musubi-*-x86_64-linux/install.sh
-```
-
-The [releases page](https://github.com/Koxility/musubi/releases/latest) has the same archive under its versioned name, `musubi-<version>-x86_64-linux.tar.gz`.
-
-`install.sh` puts `musubi` into `~/.local/bin`, adds the launcher entry and icon, and prints how to add `~/.local/bin` to your `PATH` if it is missing. It needs no root.
-
-| Command | What it does |
-|---|---|
-| `./install.sh` | Install for your user, into `~/.local` |
-| `sudo ./install.sh --prefix /usr/local` | Install for all users |
-| `./install.sh --uninstall` | Remove it again; add the same `--prefix` you installed with |
-
-To update, press *Update* in Musubi's settings, or install the new release the same way; it replaces the old files. Uninstalling keeps your settings and data.
+To remove Musubi, uninstall it under *Settings → Apps* in Windows. Your settings, data and downloads stay; [Configuration](#configuration) lists where they are.
 
 ### From source
 
-You need Rust 1.95 or newer, a C compiler, `pkgconf` and the GStreamer development files; [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#building-from-source) lists the packages per distribution.
-
-```bash
-git clone https://github.com/Koxility/musubi.git && cd musubi
-```
-
-```bash
-cargo build --release --locked -p musubi && packaging/install.sh
-```
-
-`packaging/install.sh` takes the same options as in the release archive. `cargo install --locked --path crates/musubi` works too, but installs only the binary, into `~/.cargo/bin`, without a launcher entry.
+You need Rust, Visual Studio with the C++ tools and GStreamer; [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#building-from-source) has the steps.
 
 ## Getting started
 
-Start Musubi from your application launcher or with `musubi`. A short setup walks you through four steps. You can skip any of them and run the wizard again under *Settings → Overview*.
+Start Musubi from the start menu. A short setup walks you through four steps. You can skip any of them and run the wizard again under *Settings → Overview*.
 
 1. **Jellyfin.** Enter your server address, user name and password. The password is only used for this login and is never stored. Or click *Use Quick Connect* and approve the code in a Jellyfin app you are already logged in to. An API key works too.
 2. **AniList.** Click *Log in with AniList*. Your browser opens AniList; approve Musubi there and you are logged in. AniList issues a token that is personal to your account, and there is nothing to copy or paste.
@@ -142,7 +94,7 @@ Musubi logs in through its own AniList API client. Under *Use my own API client 
 2. Use `http://127.0.0.1:47823/callback` as the redirect URL.
 3. Paste the client ID into Musubi and log in with your browser.
 
-On a machine without a browser, run `musubi login anilist --pin`. It prints a link to open on another device and takes the token, or the address of the page you land on, in return.
+On a machine without a browser, run `musubi-cli login anilist --pin`. It prints a link to open on another device and takes the token, or the address of the page you land on, in return.
 
 </details>
 
@@ -178,21 +130,15 @@ With a user's key, a title you pick becomes a request that an admin of the serve
 
 ### Updates
 
-Musubi checks GitHub for a newer release every time it starts. When one is out, a small blue **Update** pill appears next to your picture at the top right, and the **Update** button under *Settings → Overview* turns blue; otherwise that button is greyed out. What the button does depends on how Musubi was installed:
+Musubi checks GitHub for a newer release every time it starts. When one is out, a small blue **Update** pill appears next to your picture at the top right, and the **Update** button under *Settings → Overview* turns blue; otherwise that button is greyed out. The button downloads the setup, verifies its checksum and restarts Musubi to install it. A copy you built yourself gets a link to the release page instead.
 
-| Installed with | The button |
-|---|---|
-| `install.sh` | Downloads the release, verifies its checksum and replaces the installation. |
-| The Arch package (`makepkg -si`) | Opens a terminal, clones the new release and rebuilds the package there with `makepkg -si`; pacman asks for your password there. |
-| Anything else, such as `cargo install` | Opens a dialog with a link to the release page. |
-
-Once the new version is in place, Musubi restarts by itself. While a video plays or a form is open, it waits until you are done.
+While a video plays or a form is open, the restart waits until you are done.
 
 The check is a single request to `api.github.com`. It carries Musubi's version and nothing about your accounts or library.
 
 ### Downloads
 
-The download button on a title page fetches the movie or the season on screen; each episode row has its own. Files go to `~/Videos/Musubi` (your videos folder, if it has another name), one folder per title and season. *Settings → Downloads* picks another folder with your desktop's folder dialog, which needs `xdg-desktop-portal`; without it, set `folder` under `[downloads]` in `config.toml`. Downloads you already have stay where they are.
+The download button on a title page fetches the movie or the season on screen; each episode row has its own. Files go to `Musubi` in your videos folder, one folder per title and season. *Settings → Downloads* picks another folder. Downloads you already have stay where they are.
 
 A downloaded episode or movie plays from disk, from its title page or with the play button under *Settings → Downloads*, with or without the server. Where you stopped and what you finished reach Jellyfin once the server answers again, and AniList is counted as always.
 
@@ -212,7 +158,9 @@ Point at the seek bar or drag it to see the scene at that place. The pictures co
 
 ### Running in the background
 
-Closing the window leaves Musubi in the tray, where it goes on with downloads and tells you about new episodes. Click the icon for the window, or right-click it to quit. Starting Musubi a second time brings back the window as well. Without a tray, closing the window ends Musubi. GNOME needs the [AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/) for tray icons.
+Closing the window leaves Musubi in the tray, where it goes on with downloads and tells you about new episodes. Click the icon for the window, or right-click it to quit. Starting Musubi a second time brings back the window as well. Windows 11 may hide the icon behind the arrow in the taskbar; drag it out to keep it in sight.
+
+Both *Keep running when I close the window* and *Start with the computer, in the tray* are under *Settings*.
 
 Under *Settings → General* you can switch this off, or let Musubi start with your computer.
 
@@ -233,23 +181,26 @@ Under *Settings → General* you can switch this off, or let Musubi start with y
 | `Ctrl+J` / `Ctrl+K` | Cycle subtitles / audio track |
 | `F1` | Show all shortcuts |
 
-The media keys of your keyboard or headphones work too, and your desktop's media controls show what plays with its cover.
+The media keys of your keyboard or headphones work too, and the media controls of Windows show what plays with its cover.
 
 ### Command line
 
+`musubi-cli.exe` sits in `%LOCALAPPDATA%\Programs\Musubi\bin`.
+
 | Command | Purpose |
 |---|---|
-| `musubi` | Start the app, or show the window of the running one |
-| `musubi gui --hidden` | Start in the tray, without a window |
-| `musubi sync --dry-run` | Show what a sync would change |
-| `musubi sync` | Sync without opening the window |
-| `musubi login jellyfin` | Log in to Jellyfin; `--api-key` uses an API key instead of the password |
-| `musubi login anilist` | Log in to AniList; `--pin` takes a pasted token instead of the browser redirect |
-| `musubi logout jellyfin` / `musubi logout anilist` | Log out |
+| `musubi-cli sync --dry-run` | Show what a sync would change |
+| `musubi-cli sync` | Sync without opening the window |
+| `musubi-cli login jellyfin` | Log in to Jellyfin; `--api-key` uses an API key instead of the password |
+| `musubi-cli login anilist` | Log in to AniList; `--pin` takes a pasted token instead of the browser redirect |
+| `musubi-cli logout jellyfin` / `musubi-cli logout anilist` | Log out |
+| `musubi-cli quit` | Close a running Musubi |
+
+`musubi.exe gui --hidden` starts the app in the tray, without a window.
 
 ## Configuration
 
-Everything can be changed in the app. The settings are stored in `~/.config/musubi/config.toml`:
+Everything can be changed in the app. The settings are stored in `%APPDATA%\musubi\config\config.toml`:
 
 ```toml
 [jellyfin]
@@ -259,7 +210,7 @@ library_ids = []            # empty = all libraries
 
 [anilist]
 # client_id = "12345"       # only for your own AniList API client
-login_flow = "loopback"     # or "pin", for `musubi login anilist`
+login_flow = "loopback"     # or "pin", for `musubi-cli login anilist`
 loopback_port = 47823       # only used with your own client
 
 [kura]
@@ -282,7 +233,7 @@ new_episodes = true         # tell me when an episode I am waiting for has aired
 on_server = true            # and when it is on my Jellyfin server
 
 [secrets]
-backend = "file"            # or "secret-service" for KWallet / GNOME Keyring
+backend = "file"            # or "credential-manager" for the one of Windows
 
 [ui]
 keep_running = true         # closing the window leaves Musubi in the tray
@@ -301,20 +252,21 @@ size = "medium"
 
 | Path | Contents |
 |---|---|
-| `~/.config/musubi/config.toml` | Settings |
-| `~/.config/musubi/credentials.toml` | Login tokens and the Kura API key, readable only by you (mode 0600) |
-| `~/.local/share/musubi/musubi.db` | Matches, pending AniList writes, cache |
-| `~/.cache/musubi/images/` | Posters and backdrops |
-| `~/.local/state/musubi/` | Logs |
+| `%APPDATA%\musubi\config\config.toml` | Settings |
+| `%APPDATA%\musubi\config\credentials.toml` | Login tokens and the Kura API key, in your profile, which other users cannot read |
+| `%APPDATA%\musubi\data\musubi.db` | Matches, pending AniList writes, cache |
+| `%LOCALAPPDATA%\musubi\cache\images\` | Posters and backdrops |
+| `%LOCALAPPDATA%\musubi\logs\` | Logs |
 
 </details>
 
 ## Troubleshooting
 
-- **"GStreamer is not available" at startup, or a title does not play.** Install GStreamer and its plugin sets as shown under [Installation](#installation); the Arch packages pull them in. Everything except playback works without them.
-- **The launcher starts an old version.** The menu behind your picture at the top right shows the version and git commit of the running build. If it is not the one you installed, the launcher entry points at another binary.
+- **Video playback is not available.** Files of Musubi are missing. Run the setup again; everything except playback works without them.
+- **No notifications.** Check that Musubi is allowed under *Settings → System → Notifications* in Windows and that *Do not disturb* is off.
+- **No media controls.** The N editions of Windows need the *Media Feature Pack*, an optional feature in the Windows settings.
 - **AniList changes do not arrive.** They are queued while AniList is unreachable or rate-limited and sent later. The *Sync* page lists what is waiting.
-- **Something else.** Start Musubi with `MUSUBI_LOG=debug musubi` and look at the logs in `~/.local/state/musubi/`, then [open an issue](https://github.com/Koxility/musubi/issues).
+- **Something else.** Quit Musubi, set the environment variable `MUSUBI_LOG` to `debug`, start it again and look at the logs in `%LOCALAPPDATA%\musubi\logs\`, then [open an issue](https://github.com/Koxility/musubi-windows/issues).
 
 Sync from AniList to Jellyfin is manual, specials (season 0) are matched by hand, and the interface is English only. The full list of known limitations is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#known-limitations).
 
@@ -326,7 +278,7 @@ Sync from AniList to Jellyfin is manual, specials (season 0) are matched by hand
 
 ## Contributing
 
-Bug reports and ideas are welcome in the [issue tracker](https://github.com/Koxility/musubi/issues). For code changes, [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) explains how to build Musubi and how to run it against the demo backend, which needs neither a Jellyfin server nor an AniList account. These three have to pass before a pull request:
+Bug reports and ideas are welcome in the [issue tracker](https://github.com/Koxility/musubi-windows/issues). For code changes, [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) explains how to build Musubi and how to run it against the demo backend, which needs neither a Jellyfin server nor an AniList account. These three have to pass before a pull request:
 
 ```bash
 cargo fmt --all --check

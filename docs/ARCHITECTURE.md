@@ -37,7 +37,7 @@ The GUI is pure Rust without system toolkits like GTK and looks the same on ever
 - The design system lives in `theme/`: `tokens.rs` names every colour, spacing step, radius and font size, `fonts.rs` embeds Noto Sans (interface) and Geist Mono (versions and other fixed text), and `styles.rs` builds all widget styles from those tokens. Pages use the tokens and the components in `ui.rs` instead of literals.
 - The look follows [Pelagica](https://github.com/PelagicaApp/pelagica), a web client for Jellyfin: the neutral scale, the radii, the type sizes and the measures of the bar are those of its dark theme. Pelagica is GPL and Musubi is MIT, so only the look is rebuilt; no code of it may be copied. There is no brand colour: a primary action is light on dark turned around, everything else is outlined or bare, and surfaces are flat with hairline borders. `INFO` blue is used for updates only.
 - Two accent colours carry meaning on top of that. Red (`WATCH`) marks watching in Jellyfin: playback progress, the Jellyfin connection, unwatched counts. Teal (`TRACK`) marks tracking on AniList: status, list progress, sync, the `+1` pill. They mark things and never fill a large area; buttons do not use them. The setup is the one exception: its background takes the colour of the service it is about. The knot mark shows where a title is connected to both; covers only carry the question mark of an unsure match. Violet (`KURA`, the accent of Kura's `tokens.css`) marks what comes from the Kura server in the same way.
-- The logo has one source, `packaging/musubi.svg`. `logo.rs` draws it in the setup and renders it with resvg for the window icon; the launcher entry installs the same file.
+- The logo has one source, `packaging/musubi.svg`. `logo.rs` draws it in the setup and renders it with resvg for the window and tray icons. `packaging/musubi.ico` and `musubi.png` are made from it.
 - Icons are [Lucide](https://lucide.dev) files in `crates/musubi-gui/icons/`, listed in `icons.rs` and rendered by resvg; only the knot and the two jumps of the player are our own. A test parses every icon with usvg so a broken one cannot silently disappear.
 - `topbar.rs` holds the navigation: `AREAS` groups the pages, and every page but Settings belongs to exactly one (a test checks it). The bar lies over the page in a stack. It marks no current area, like its model; the menu draws the entries a second time so it lines up with them. `App::framed_page` is the frame all pages share: one scroll area with room for the bar and the tabs of the area at its top, so pages do not scroll themselves. Pages that start with a large picture run under the bar (`App::runs_under_bar`). The library brings its own tabs. Settings and the AniList area list their pages in the panel of `sidebar.rs` instead (`Area::panel`); it stands outside the part of the view that is rebuilt on a page change, so its mark can glide.
 - The library loads the open library into `rows` and, once per start and refresh, every title into `everything`: Mapping, the search and the offline copy need them all. *Downloaded* asks `Core::downloaded_titles`, which works without the server.
@@ -67,7 +67,8 @@ Videos play through `iced_video_player` on GStreamer.
 - The picture renders natively inside the Iced window, the controls sit on top, and the project needs no `unsafe` code of its own. `assrender` draws subtitles into the picture.
 - `musubi-player` defines the `PlayerBackend` trait with commands and events. The GUI's `EmbeddedPlayer` implements it, so progress tracking and sync stay in the core and are tested there with a scripted player.
 - Streams open off the UI thread; afterwards the GStreamer objects live on the UI thread.
-- If GStreamer or a required plugin is missing, the app starts anyway. It shows a notice, and playing a title fails with a hint to install the plugins. Everything else, including AniList management, keeps working.
+- The setup ships GStreamer. It keeps the folders of the official binaries (`bin`, `lib/gstreamer-1.0`, `lib/gio/modules`), because GStreamer looks for its plugins relative to its own DLL. So no environment variables are needed, which the app could not set without `unsafe`. `packaging/package.ps1` names the plugins one by one, and none under the GPL.
+- If GStreamer or a required plugin is missing, the app starts anyway. It shows a notice, and playing a title fails with a hint to install Musubi again. Everything else, including AniList management, keeps working.
 
 ### Persistence: SQLite on its own thread
 
@@ -79,7 +80,7 @@ About a dozen operations do not justify a code generation step with a checked-in
 
 ### Build info
 
-`crates/musubi-gui/build.rs` embeds the short git commit. The account menu and the overview of the settings show it next to the version, which makes it obvious whether a launcher starts an outdated binary.
+`crates/musubi-gui/build.rs` embeds the short git commit. The account menu and the overview of the settings show it next to the version, which makes it obvious which build runs.
 
 ## Flows
 
@@ -94,15 +95,18 @@ About a dozen operations do not justify a code generation step with a checked-in
 
 ### Desktop
 
-`musubi-core/src/desktop/` holds what talks to the desktop over D-Bus. `Core::join_desktop` starts it for a running window; commands such as `musubi sync` stay off the bus. Each part listens to `CoreEvent`s, and gives up quietly when the desktop lacks the service.
+`musubi-core/src/desktop/` holds what talks to Windows, through crates with a safe interface. `Core::join_desktop` starts it for a running window; commands such as `musubi-cli sync` stay out of it. Each part listens to `CoreEvent`s, and gives up quietly when Windows lacks the service.
 
-- `mpris.rs` offers media controls while something plays. The cover is a file from the image cache, because the server's address would carry the login token. Between the position reports it counts on by itself, and announces a jump only when a report is off by more than two seconds.
-- `inhibit.rs` asks the screen saver service to keep the screen on while a video plays and not while it is paused.
-- `instance.rs` keeps Musubi to one copy per session through a name on the bus. It is claimed before the database opens. A second start asks the first to show its window and ends. If the first copy's program file was replaced by an update, it quits instead and the new version takes over. Debug builds use another name, so they run next to an installed copy.
-- `tray.rs` shows the icon and knows whether a panel displays it. `Core::stays_in_background` decides what closing the window means: it only stays if there is a tray, the setting is on and no update waits for a restart.
-- `autostart.rs` writes an entry to the user's autostart folder. The file is the setting; the config has no copy of it.
+- `media.rs` offers media controls while something plays. A `MediaPlayer` that never plays anything gives access to them without a window handle. The cover is a file from the image cache, because the server's address would carry the login token.
+- `inhibit.rs` keeps the screen on while a video plays and not while it is paused. Windows ties that wish to a thread, so it has one of its own.
+- `notify.rs` shows notifications under the name `Koxility.Musubi`, which the setup registers. A copy that was not installed shows them as messages in the window.
+- `instance.rs` keeps Musubi to one copy per user through a named pipe. It is claimed before the database opens. A second start asks the first to show its window and ends. `musubi-cli quit` uses the same pipe, and so does the setup before it replaces files. Debug builds use another name, so they run next to an installed copy.
+- `tray.rs` shows the icon. Windows ties it to a thread with an event loop, so the GUI calls `Core::update_tray` directly on its own thread instead of in a task. `Core::stays_in_background` decides what closing the window means: it only stays if there is a tray icon and the setting is on.
+- `autostart.rs` writes the user's `Run` key and respects what the Task Manager switched off. The registry is the setting; the config has no copy of it.
 
-The GUI is an Iced daemon, which goes on without a window. `window.rs` really closes the window and opens a new one later, because Wayland has no hidden windows. The app state stays, and `restore_scroll` puts the new widgets where the old ones were.
+There are two programs, because Windows decides per program whether a console opens: `musubi.exe` has the window, `musubi-cli.exe` the commands. Both are thin; `crates/musubi/src/lib.rs` holds what they do.
+
+The GUI is an Iced daemon, which goes on without a window. `window.rs` really closes the window and opens a new one later. The app state stays, and `restore_scroll` puts the new widgets where the old ones were.
 
 ### Matching
 
@@ -198,19 +202,16 @@ The rate limiter starts at the measured limit of 30 requests per minute, adopts 
 `musubi-core/src/updates.rs` holds the whole update flow; the GUI only calls `check_for_update` once at startup and `install_update` when the button is pressed.
 
 - **Check.** One request to GitHub's "latest release" endpoint; the tag is compared with the running version. A failed check is logged and shown as "up to date".
-- **How the copy was installed** decides the rest, read from the running binary: pacman owns it (`pacman -Qqo`), or it sits at `<prefix>/bin/musubi` next to the launcher entry that `install.sh` writes in a prefix the user can write to, or neither.
-- **`install.sh` copy.** The release archive and its `.sha256` are downloaded to the cache directory, the checksum is verified with `sha256sum`, and the archive's own `install.sh --prefix <prefix>` replaces the installation. A mismatch installs nothing.
-- **Pacman copy.** The release tag is cloned into the cache directory and `makepkg -si` runs on its root `PKGBUILD` in a terminal. The tag's PKGBUILD always has the tag's version (a test checks it), so the update is offered as soon as the release is out. The terminal is the first of `xdg-terminal-exec`, `$TERMINAL` and a list of common ones, since installing needs the user's password. Without a terminal the GUI shows the command.
+- **How the copy was installed** decides the rest: the setup notes its folder in the registry, and the running program either sits below it or does not.
+- **Installed copy.** The setup of the new release and its `.sha256` are downloaded to the cache directory and compared. A mismatch keeps nothing. Then `updates::tick` in the GUI waits until nothing is playing or being edited, the app quits, and `main` starts the setup as its last act, because Windows does not let anyone replace a running program. The setup runs without questions, waits until the program file is free, and starts Musubi again, in the tray if it was there. It does so too when it failed, so the user is never left without the app.
 - **Anything else** gets a dialog with the release page.
-
-After an update that was started in the app, `updates::tick` in the GUI waits until the program file is replaced and nothing is playing or being edited. `Core::prepare_restart` checks that the new version starts at all, the app quits, and `main` replaces the process with it.
 
 ## Security
 
-- **Credentials.** By default they live in `credentials.toml` with mode 0600 in a 0700 directory, written atomically. More permissive modes abort startup. Secret Service can be chosen in the config.
+- **Credentials.** By default they live in `credentials.toml` in the user's profile, which Windows closes to other users, written atomically. The Windows Credential Manager can be chosen in the config. It is not the default because it takes at most 2560 bytes per entry, and AniList decides how long its tokens are.
 - **Kura.** The API key has the rights of its account. It is kept with the other credentials and only sent to the address it was entered for. *Disconnect* forgets it here; deleting it in Kura ends its access.
 - **Passwords and tokens.** Passwords are never stored. Tokens are held as `SecretString` and never appear in logs.
-- **Updates.** A release archive is installed only after it matches its published checksum, and nothing is ever run as root by Musubi itself: package installs go through `makepkg` and pacman in a terminal the user sees. The check sends Musubi's version in the user agent and nothing about accounts or the library.
+- **Updates.** A setup runs only after it matches its published checksum, and it never asks for administrator rights. The check sends Musubi's version in the user agent and nothing about accounts or the library.
 - **AniList login.** It uses the implicit grant, so no client secret is needed. The client ID comes from the user's config or, failing that, is the one of Musubi's own AniList client (`oauth::BUILTIN_CLIENT_ID`); either way the token AniList issues is personal to the user who approved. The loopback server listens on 127.0.0.1 only, checks the Host header, and uses a random path per login. It accepts the token only after verifying it with `Viewer`.
 
 ## Known limitations
@@ -234,7 +235,8 @@ After an update that was started in the app, `updates::tick` in the GUI waits un
 ### Platform
 - Custom CA certificates are taken from the system store only.
 - The interface is English only.
-- Release builds are x86_64 Linux only.
+- Release builds are x86_64 only and not signed.
+- Videos are decoded on the CPU. The Direct3D plugins of GStreamer are not shipped, because they have not been tested on real hardware.
 
 ## Possible extensions
 

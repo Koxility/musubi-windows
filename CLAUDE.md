@@ -1,7 +1,7 @@
 # Musubi
 
-Linux desktop app: streams anime from Jellyfin and keeps AniList progress in sync. Rust workspace, Iced GUI.
-Read `docs/ARCHITECTURE.md` before changing how crates fit together, and `docs/DEVELOPMENT.md` for building, the demo backend and releasing.
+Windows desktop app: streams anime from Jellyfin and keeps AniList progress in sync. Rust workspace, Iced GUI.
+Read `docs/ARCHITECTURE.md` before changing how crates fit together, and `docs/DEVELOPMENT.md` for building, the demo backend and releasing. The Linux version is a repository of its own, `Koxility/musubi`; keep Linux-only code out of this one.
 
 ## Language
 
@@ -20,7 +20,7 @@ Read `docs/ARCHITECTURE.md` before changing how crates fit together, and `docs/D
 
 - Libraries return typed errors (`thiserror`); only the binary and the GUI use `anyhow`. Propagate with `?` and add context where the cause is not obvious.
 - `unwrap`/`expect` only in tests, or with a message that states why it cannot fail.
-- `unsafe` is forbidden workspace-wide.
+- `unsafe` is forbidden workspace-wide. Reach Windows through crates with a safe interface.
 - Prefer borrowing (`&str`, slices) in signatures; clone at the boundary where ownership is needed.
 - Comments explain why, not what. Public items get a `///` line when the name alone does not tell the contract.
 - Name things in the domain's words (`ListEntry`, `Mapping`, `ShelfItem`), not in the API's.
@@ -40,16 +40,16 @@ For GUI changes, also look at the result: run the demo backend (`docs/DEVELOPMEN
 
 - Commit subject: imperative, capitalised, no trailing period, up to ~60 characters ("Add the Profile page"). Body says what changed and why, wrapped at 72.
 - Every commit credits the maintainer as co-author with the trailer `Co-Authored-By: Koxility <119414381+Koxility@users.noreply.github.com>`, next to any other trailers.
-- One topic per commit. Keep the default branch `master` releasable; work on a branch and merge through a pull request.
+- One topic per commit. Keep the default branch `main` releasable; work on a branch and merge through a pull request.
 - A user-visible change adds a line to the `[Unreleased]` section of `CHANGELOG.md`.
 - PR descriptions end with their last line of content; leave out the "Generated with Claude Code" footer and its session link.
 - Update `README.md` (shortcuts) and `docs/` in the same change when behaviour they describe changes.
 
 ## Releasing
 
-Follow `docs/DEVELOPMENT.md`. Tag only after the version bump is merged, and fetch first so the tag lands on the real `master`:
+Follow `docs/DEVELOPMENT.md`. Tag only after the version bump is merged, and fetch first so the tag lands on the real `main`:
 
-    git fetch origin master && git tag -a vX.Y.Z -m "Musubi X.Y.Z" origin/master
+    git fetch origin main && git tag -a vX.Y.Z -m "Musubi X.Y.Z" origin/main
 
 ## Agent skills
 
