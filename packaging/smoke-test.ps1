@@ -192,10 +192,21 @@ try {
     $shared = New-Item -ItemType Directory -Force C:\Users\Public\musubi-smoke
     Copy-Item $setup "$shared\musubi.msi"
     $guest = [pscredential]::new('musubi-guest', (ConvertTo-SecureString $password -AsPlainText -Force))
+    icacls $shared /grant 'musubi-guest:(OI)(CI)M' | Out-Null
+    # Windows Server keeps such users from any MSI (error 1625). Windows 10 and 11 do not.
+    $policy = 'HKLM:\Software\Policies\Microsoft\Windows\Installer'
+    New-Item $policy -Force | Out-Null
+    Set-ItemProperty $policy DisableMSI 0 -Type DWord
     $run = Start-Process msiexec -Credential $guest -LoadUserProfile -WorkingDirectory $shared -Wait -PassThru `
-        -ArgumentList '/i', "$shared\musubi.msi", '/qn', '/norestart'
-    Assert ($run.ExitCode -eq 0 -and (Test-Path C:\Users\musubi-guest*\AppData\Local\Programs\Musubi\bin\musubi.exe)) `
-        'someone without administrator rights can install it'
+        -ArgumentList '/i', "$shared\musubi.msi", '/qn', '/norestart', '/l*v', "$shared\guest.log"
+    Copy-Item "$shared\guest.log" $out -ErrorAction SilentlyContinue
+    $installed = Test-Path C:\Users\musubi-guest*\AppData\Local\Programs\Musubi\bin\musubi.exe
+    if ($run.ExitCode -or -not $installed) {
+        Write-Host "msiexec ended with $($run.ExitCode)"
+        Get-Content "$shared\guest.log" -ErrorAction SilentlyContinue |
+            Select-String 'error|return value 3|ALLUSERS|MSIINSTALLPERUSER|privileged|LocalAppDataFolder|INSTALLFOLDER' | Select-Object -Last 40 | Out-Host
+    }
+    Assert ($run.ExitCode -eq 0 -and $installed) 'someone without administrator rights can install it'
 }
 finally {
     Save-Screen 'last'
