@@ -1,0 +1,1375 @@
+//! Videowiedergabe im App-Fenster über GStreamer.
+//!
+//! [`EmbeddedPlayer`] erfüllt den Vertrag `PlayerBackend` des Kerns, Fortschritt, Gesehen-Schwelle
+//! und Sync laufen dort. GStreamer-Objekte leben auf dem UI-Thread, der
+//! Kern spricht über einen Kanal mit ihnen.
+
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use gstreamer as gst;
+use gstreamer::prelude::*;
+use gstreamer_app as gst_app;
+use iced::mouse::Interaction;
+use iced::widget::image::Handle;
+use iced::widget::{
+    Space, button, center, column, container, image, mouse_area, responsive, row, slider, stack,
+    text,
+};
+use iced::{
+    Center, Color, ContentFit, Element, Fill, Rectangle, Right, Subscription, Task, window,
+};
+use iced_video_player::{Video, VideoPlayer};
+use musubi_core::domain::{Previews, Segment, SegmentKind, SkipTarget, segment_at};
+use musubi_core::{PlayerBackend, PlayerCommand, PlayerConfig, SkipMode};
+use musubi_player::{
+    EndReason, OpenRequest, PlayItem, PlayerEvent, PlayerSession, Result as PlayerResult,
+    SessionHandle,
+};
+use secrecy::{ExposeSecret, SecretString};
+use tokio::sync::{Mutex, mpsc};
+
+use crate::app::{App, Message};
+use crate::icons::Icon;
+use crate::{theme, ui};
+
+const REQUIRED_ELEMENTS: [&str; 5] = [
+    "playbin",
+    "appsink",
+    "videoconvert",
+    "souphttpsrc",
+    "matroskademux",
+];
+const VIDEO_SINK: &str = "videoconvert ! videoscale ! appsink name=iced_video drop=true \
+                          caps=video/x-raw,format=NV12,pixel-aspect-ratio=1/1";
+const SEEK_STEP: f64 = 10.0;
+const PREROLL_TIMEOUT: u64 = 60;
+const CONTROLS_VISIBLE: Duration = Duration::from_secs(3);
+const POSITION_INTERVAL: Duration = Duration::from_secs(1);
+const EVENT_BUFFER: usize = 256;
+/// Distance of the skip button from the bottom, clear of the seek bar and its buttons.
+const SKIP_BOTTOM: f32 = 116.0;
+/// Distance of a toast from the bottom while the player is open, clear of the skip button.
+pub const TOAST_BOTTOM: f32 = SKIP_BOTTOM + 60.0;
+/// Space left and right of the seek bar: the edge, a time of fixed width, and a gap. The
+/// preview picture is placed with the same numbers.
+const BAR_PADDING: f32 = 24.0;
+const TIME_WIDTH: f32 = 52.0;
+const TIME_GAP: f32 = 14.0;
+/// Width of the preview picture above the seek bar, and its distance from the bottom.
+const PREVIEW_WIDTH: f32 = 240.0;
+const PREVIEW_BOTTOM: f32 = 92.0;
+
+#[derive(Debug, Clone)]
+pub enum Command {
+    Open(Box<OpenRequest>, mpsc::Sender<PlayerEvent>),
+    Append(Box<PlayItem>),
+    /// The parts of this playlist item that can be skipped.
+    Segments(usize, Vec<Segment>),
+    /// This playlist item has pictures for the seek bar.
+    Previews(usize, Previews),
+    Control(PlayerCommand),
+}
+
+/// Empfängerseite für die Befehle des Kerns.
+#[derive(Clone)]
+pub struct VideoLink(Arc<Mutex<mpsc::UnboundedReceiver<Command>>>);
+
+impl std::fmt::Debug for VideoLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("VideoLink")
+    }
+}
+
+impl Hash for VideoLink {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        "musubi-video".hash(state);
+    }
+}
+
+struct EmbeddedPlayer {
+    commands: mpsc::UnboundedSender<Command>,
+}
+
+struct EmbeddedSession {
+    commands: mpsc::UnboundedSender<Command>,
+}
+
+fn send(commands: &mpsc::UnboundedSender<Command>, command: Command) -> PlayerResult<()> {
+    commands
+        .send(command)
+        .map_err(|_| musubi_player::PlayerError::Disconnected)
+}
+
+#[async_trait]
+impl PlayerSession for EmbeddedSession {
+    async fn append(&self, item: PlayItem) -> PlayerResult<()> {
+        send(&self.commands, Command::Append(Box::new(item)))
+    }
+
+    async fn set_segments(&self, index: usize, segments: Vec<Segment>) -> PlayerResult<()> {
+        send(&self.commands, Command::Segments(index, segments))
+    }
+
+    async fn set_previews(&self, index: usize, previews: Previews) -> PlayerResult<()> {
+        send(&self.commands, Command::Previews(index, previews))
+    }
+
+    async fn command(&self, command: PlayerCommand) -> PlayerResult<()> {
+        send(&self.commands, Command::Control(command))
+    }
+}
+
+#[async_trait]
+impl PlayerBackend for EmbeddedPlayer {
+    async fn open(
+        &self,
+        request: OpenRequest,
+    ) -> PlayerResult<(SessionHandle, mpsc::Receiver<PlayerEvent>)> {
+        let (events, receiver) = mpsc::channel(EVENT_BUFFER);
+        send(&self.commands, Command::Open(Box::new(request), events))?;
+        let session = EmbeddedSession {
+            commands: self.commands.clone(),
+        };
+        Ok((Arc::new(session), receiver))
+    }
+}
+
+/// Der eingebettete Player, sofern GStreamer und alle nötigen Plugins vorhanden sind.
+pub fn embedded_player() -> Option<(Arc<dyn PlayerBackend>, VideoLink)> {
+    if let Err(error) = gst::init() {
+        tracing::warn!(%error, "GStreamer could not be started");
+        return None;
+    }
+    let missing: Vec<&str> = REQUIRED_ELEMENTS
+        .into_iter()
+        .filter(|name| gst::ElementFactory::find(name).is_none())
+        .collect();
+    if !missing.is_empty() {
+        tracing::warn!(?missing, "GStreamer plugins are missing");
+        return None;
+    }
+    let (commands, receiver) = mpsc::unbounded_channel();
+    let player: Arc<dyn PlayerBackend> = Arc::new(EmbeddedPlayer { commands });
+    Some((player, VideoLink(Arc::new(Mutex::new(receiver)))))
+}
+
+/// Wiedergabeliste. Der Kern hängt Folgeepisoden an, sobald eine Episode läuft.
+#[derive(Debug, Default)]
+struct Playlist {
+    items: Vec<PlayItem>,
+    index: usize,
+}
+
+impl Playlist {
+    fn next_index(&self) -> Option<usize> {
+        (self.index + 1 < self.items.len()).then_some(self.index + 1)
+    }
+
+    fn previous_index(&self) -> Option<usize> {
+        self.index.checked_sub(1)
+    }
+}
+
+/// Nächster Untertitelzustand: alle Spuren der Reihe nach, danach aus.
+fn next_subtitle(current: i32, count: i32, enabled: bool) -> (i32, bool) {
+    if count == 0 {
+        return (current, false);
+    }
+    if !enabled {
+        return (0, true);
+    }
+    if current + 1 >= count {
+        (current, false)
+    } else {
+        (current + 1, true)
+    }
+}
+
+/// Zerlegt `Name: Wert`. Der Wert darf selbst Doppelpunkte enthalten.
+fn split_header(header: &str) -> Option<(&str, &str)> {
+    let (name, value) = header.split_once(':')?;
+    Some((name.trim(), value.trim()))
+}
+
+/// GStreamer-Objekte eines fertig geladenen Streams.
+#[derive(Debug, Clone)]
+pub struct Prepared {
+    pipeline: gst::Pipeline,
+    sink: gst_app::AppSink,
+}
+
+fn pipeline_error(pipeline: &gst::Pipeline) -> String {
+    pipeline
+        .bus()
+        .and_then(|bus| bus.timed_pop_filtered(gst::ClockTime::ZERO, &[gst::MessageType::Error]))
+        .and_then(|message| match message.view() {
+            // Nur der Fehlertext: Die Debug-Zeile kann die Stream-URL samt Zugangsdaten enthalten.
+            gst::MessageView::Error(error) => Some(error.error().to_string()),
+            _ => None,
+        })
+        .unwrap_or_else(|| "the video could not be opened".to_owned())
+}
+
+fn wait_for_preroll(pipeline: &gst::Pipeline) -> Result<(), String> {
+    let (result, _, _) = pipeline.state(gst::ClockTime::from_seconds(PREROLL_TIMEOUT));
+    result.map(|_| ()).map_err(|_| pipeline_error(pipeline))
+}
+
+/// Öffnet einen Stream bis zum ersten Bild. Blockiert und läuft deshalb abseits des UI-Threads.
+fn prepare(item: &PlayItem, headers: &[String]) -> Result<Prepared, String> {
+    let description = format!("playbin video-sink=\"{VIDEO_SINK}\"");
+    let element = gst::parse::launch(&description).map_err(|e| e.to_string())?;
+    element.set_property("uri", item.url.expose_secret());
+    if let Some(subtitle) = item.subtitles.first() {
+        element.set_property("suburi", subtitle.url.expose_secret());
+    }
+    let extra: Vec<(String, String)> = headers
+        .iter()
+        .filter_map(|h| split_header(h).map(|(n, v)| (n.to_owned(), v.to_owned())))
+        .collect();
+    element.connect("source-setup", false, move |args| {
+        let source = args.get(1).and_then(|v| v.get::<gst::Element>().ok())?;
+        if source.has_property("extra-headers", None) {
+            let mut structure = gst::Structure::new_empty("extra-headers");
+            for (name, value) in &extra {
+                structure.set(name.as_str(), value.as_str());
+            }
+            source.set_property("extra-headers", &structure);
+        }
+        None
+    });
+    let pipeline = element
+        .downcast::<gst::Pipeline>()
+        .map_err(|_| "unexpected GStreamer pipeline".to_owned())?;
+    let opened = (|| {
+        pipeline
+            .set_state(gst::State::Paused)
+            .map_err(|_| pipeline_error(&pipeline))?;
+        wait_for_preroll(&pipeline)?;
+        if let Some(start) = item.start_secs.filter(|s| *s > 0.0) {
+            pipeline
+                .seek_simple(
+                    gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT,
+                    gst::ClockTime::from_seconds_f64(start),
+                )
+                .map_err(|e| e.to_string())?;
+            wait_for_preroll(&pipeline)?;
+        }
+        let bin_sink: gst::Element = pipeline.property("video-sink");
+        let sink = bin_sink
+            .downcast::<gst::Bin>()
+            .ok()
+            .and_then(|bin| bin.by_name("iced_video"))
+            .and_then(|e| e.downcast::<gst_app::AppSink>().ok())
+            .ok_or_else(|| "the video sink is missing".to_owned())?;
+        Ok(sink)
+    })();
+    match opened {
+        Ok(sink) => Ok(Prepared { pipeline, sink }),
+        Err(error) => {
+            let _ = pipeline.set_state(gst::State::Null);
+            Err(error)
+        }
+    }
+}
+
+/// Opens the first item of `request` for a small player outside of a session.
+pub async fn prepare_clip(request: OpenRequest) -> Result<Prepared, String> {
+    let headers: Vec<String> = request
+        .http_headers
+        .iter()
+        .map(|h| h.expose_secret().to_owned())
+        .collect();
+    tokio::task::spawn_blocking(move || prepare(&request.first, &headers))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Starts a prepared clip.
+pub fn open_clip(prepared: Prepared, muted: bool) -> Result<Video, String> {
+    // Before it plays, so not even its first moment is heard.
+    prepared.pipeline.set_property("mute", muted);
+    Video::from_gst_pipeline(prepared.pipeline, prepared.sink, None).map_err(|e| e.to_string())
+}
+
+/// Ends a prepared clip that nobody wants any more.
+pub fn discard(prepared: &Prepared) {
+    let _ = prepared.pipeline.set_state(gst::State::Null);
+}
+
+/// Where playback is. While a jump is loading GStreamer cannot say, and the video widget
+/// turns that into 0; a second jump would then start from the beginning.
+#[derive(Default)]
+struct Playhead(Cell<f64>);
+
+impl Playhead {
+    /// Takes over what the player says, or keeps the last known place while it is silent.
+    fn read(&self, live: Option<f64>) -> f64 {
+        if let Some(live) = live {
+            self.0.set(live);
+        }
+        self.0.get()
+    }
+
+    fn jump(&self, to: f64) {
+        self.0.set(to);
+    }
+}
+
+struct Session {
+    events: mpsc::Sender<PlayerEvent>,
+    headers: Vec<String>,
+    playlist: Playlist,
+    video: Option<Video>,
+    playhead: Playhead,
+    subtitles_on: bool,
+    last_position: Instant,
+    /// The parts of the current item that can be skipped.
+    segments: Vec<Segment>,
+    /// Segments skipped automatically. Once each, so that going back into an intro on
+    /// purpose shows it.
+    auto_skipped: Vec<usize>,
+    /// Pictures for the seek bar of the current item, if the server has any.
+    previews: Option<Previews>,
+    /// Their sheets, fetched when first pointed at. `None` while on the way or not to be had.
+    sheets: HashMap<u32, Option<Handle>>,
+}
+
+impl Session {
+    fn emit(&self, event: PlayerEvent) {
+        if self.events.try_send(event).is_err() {
+            tracing::debug!("playback event dropped");
+        }
+    }
+
+    /// Where playback is, in seconds. During a jump that is where it leads.
+    fn position(&self) -> f64 {
+        let live = self
+            .video
+            .as_ref()
+            .and_then(|video| video.pipeline().query_position::<gst::ClockTime>());
+        self.playhead.read(live.map(gst::ClockTime::seconds_f64))
+    }
+
+    /// The segment on screen, unless its kind is switched off.
+    fn skippable(&self, config: &PlayerConfig) -> Option<(usize, Segment, SkipMode)> {
+        self.video.as_ref()?;
+        let position = self.position();
+        let (index, segment) = segment_at(&self.segments, position)?;
+        let mode = config.skip_mode(segment.kind);
+        (mode != SkipMode::Off).then_some((index, segment, mode))
+    }
+
+    fn skip_target(&self, segment: &Segment) -> SkipTarget {
+        let duration = self
+            .video
+            .as_ref()
+            .map_or(0.0, |v| v.duration().as_secs_f64());
+        segment.skip_target(duration, self.playlist.next_index().is_some())
+    }
+
+    fn title(&self) -> &str {
+        self.playlist
+            .items
+            .get(self.playlist.index)
+            .map_or("", |i| i.title.as_str())
+    }
+
+    fn report_position(&self, video: &Video) {
+        self.emit(PlayerEvent::Position {
+            position: self.position(),
+            duration: Some(video.duration().as_secs_f64()).filter(|d| *d > 0.0),
+            paused: video.paused(),
+        });
+    }
+}
+
+pub struct State {
+    session: Option<Session>,
+    generation: u64,
+    controls_until: Instant,
+    fullscreen: bool,
+    seek_preview: Option<f64>,
+    /// Where on the seek bar the pointer rests, in seconds.
+    hovered: Option<f64>,
+    volume: f64,
+    /// Lautstärke vor dem Stummschalten.
+    unmuted_volume: f64,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            session: None,
+            generation: 0,
+            controls_until: Instant::now(),
+            fullscreen: false,
+            seek_preview: None,
+            hovered: None,
+            volume: 1.0,
+            unmuted_volume: 1.0,
+        }
+    }
+}
+
+impl State {
+    pub fn is_active(&self) -> bool {
+        self.session.is_some()
+    }
+
+    fn show_controls(&mut self) {
+        self.controls_until = Instant::now() + CONTROLS_VISIBLE;
+    }
+
+    fn controls_visible(&self) -> bool {
+        let paused = self
+            .session
+            .as_ref()
+            .and_then(|s| s.video.as_ref())
+            .is_none_or(Video::paused);
+        paused || Instant::now() < self.controls_until || self.seek_preview.is_some()
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum Key {
+    Pause,
+    Back,
+    Forward,
+    Fullscreen,
+    Mute,
+    Skip,
+}
+
+#[derive(Debug, Clone)]
+pub enum Msg {
+    Command(Command),
+    Prepared(u64, Result<Prepared, String>),
+    EndOfStream,
+    Tick,
+    Activity,
+    Control(PlayerCommand),
+    /// Skips the segment on screen.
+    Skip,
+    Key(Key),
+    Stop,
+    ToggleFullscreen,
+    SeekPreview(f64),
+    /// The pointer moved over the seek bar, or left it.
+    SeekHover(Option<f64>),
+    /// A sheet of preview pictures arrived, for the item loaded in this generation.
+    Sheet(u64, u32, Result<Vec<u8>, String>),
+    SeekCommit,
+    Volume(f64),
+    ToggleMute,
+}
+
+fn command_stream(link: &VideoLink) -> impl iced::futures::Stream<Item = Message> + use<> {
+    let link = link.clone();
+    iced::stream::channel(32, async move |mut output| {
+        use iced::futures::SinkExt;
+        let mut receiver = link.0.lock().await;
+        while let Some(command) = receiver.recv().await {
+            if output
+                .send(Message::Video(Msg::Command(command)))
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+    })
+}
+
+pub fn subscription(state: &State, link: Option<&VideoLink>) -> Subscription<Message> {
+    let commands = link.map_or_else(Subscription::none, |link| {
+        Subscription::run_with(link.clone(), command_stream)
+    });
+    let ticks = if state.is_active() {
+        iced::time::every(Duration::from_millis(250)).map(|_| Message::Video(Msg::Tick))
+    } else {
+        Subscription::none()
+    };
+    Subscription::batch([commands, ticks])
+}
+
+/// Lädt den Eintrag `index` im Hintergrund. Das Ergebnis kommt als [`Msg::Prepared`].
+fn load(app: &mut App, index: usize) -> Task<Message> {
+    let Some(session) = &mut app.video.session else {
+        return Task::none();
+    };
+    let Some(item) = session.playlist.items.get(index).cloned() else {
+        return Task::none();
+    };
+    session.playlist.index = index;
+    session.video = None;
+    session.playhead.jump(item.start_secs.unwrap_or(0.0));
+    session.segments.clear();
+    session.auto_skipped.clear();
+    session.previews = None;
+    session.sheets.clear();
+    app.video.hovered = None;
+    let headers = session.headers.clone();
+    app.video.generation += 1;
+    let generation = app.video.generation;
+    Task::perform(
+        async move {
+            tokio::task::spawn_blocking(move || prepare(&item, &headers))
+                .await
+                .map_err(|e| e.to_string())?
+        },
+        move |result| Message::Video(Msg::Prepared(generation, result)),
+    )
+}
+
+fn set_fullscreen(on: bool) -> Task<Message> {
+    let mode = if on {
+        window::Mode::Fullscreen
+    } else {
+        window::Mode::Windowed
+    };
+    window::latest().then(move |id| match id {
+        Some(id) => window::set_mode(id, mode),
+        None => Task::none(),
+    })
+}
+
+/// Closes the session after the end of the last item was reported.
+fn close(app: &mut App) -> Task<Message> {
+    let Some(session) = app.video.session.take() else {
+        return Task::none();
+    };
+    session.emit(PlayerEvent::Exited);
+    app.video.generation += 1;
+    app.video.seek_preview = None;
+    app.video.hovered = None;
+    // The player took the place of the page, whose scroll areas start over now.
+    let restore = app.restore_scroll();
+    if app.video.fullscreen {
+        app.video.fullscreen = false;
+        return Task::batch([restore, set_fullscreen(false)]);
+    }
+    restore
+}
+
+/// Bricht die Wiedergabe ab und meldet das Ende an den Kern.
+fn finish(app: &mut App, reason: EndReason) -> Task<Message> {
+    if let Some(session) = &app.video.session {
+        session.emit(PlayerEvent::Ended {
+            index: session.playlist.index,
+            reason,
+        });
+    }
+    close(app)
+}
+
+fn jump(app: &mut App, index: Option<usize>) -> Task<Message> {
+    let Some(index) = index else {
+        return Task::none();
+    };
+    if let Some(session) = &app.video.session {
+        session.emit(PlayerEvent::Ended {
+            index: session.playlist.index,
+            reason: EndReason::Stopped,
+        });
+    }
+    load(app, index)
+}
+
+/// Leaves the segment on screen: to its end, or on to the next episode from the credits.
+fn skip(app: &mut App) -> Task<Message> {
+    let config = app.config.player;
+    let Some(session) = &mut app.video.session else {
+        return Task::none();
+    };
+    let Some((_, segment, _)) = session.skippable(&config) else {
+        return Task::none();
+    };
+    match session.skip_target(&segment) {
+        // To the frame: a jump to the keyframe before it could land inside the segment.
+        SkipTarget::Position(end) => {
+            seek(session, end, true);
+            Task::none()
+        }
+        // Whoever reached the credits has watched the episode.
+        SkipTarget::NextEpisode => end_item(app),
+    }
+}
+
+/// Ends the current item as watched and plays the next one, or closes the player.
+fn end_item(app: &mut App) -> Task<Message> {
+    let Some(session) = &app.video.session else {
+        return Task::none();
+    };
+    session.emit(PlayerEvent::Ended {
+        index: session.playlist.index,
+        reason: EndReason::Eof,
+    });
+    match session.playlist.next_index() {
+        Some(index) => load(app, index),
+        None => close(app),
+    }
+}
+
+fn seek_to(session: &mut Session, target: f64) {
+    seek(session, target, false);
+}
+
+fn seek(session: &mut Session, target: f64, accurate: bool) {
+    let Some(video) = &mut session.video else {
+        return;
+    };
+    let duration = video.duration().as_secs_f64();
+    let upper = if duration > 0.0 { duration } else { f64::MAX };
+    let position = Duration::from_secs_f64(target.clamp(0.0, upper));
+    if let Err(error) = video.seek(position, accurate) {
+        tracing::warn!(%error, "seeking failed");
+        return;
+    }
+    session.playhead.jump(position.as_secs_f64());
+    session.emit(PlayerEvent::Seeked);
+}
+
+fn cycle_subtitle(session: &mut Session) {
+    let Some(video) = &session.video else {
+        return;
+    };
+    let pipeline = video.pipeline();
+    let count: i32 = pipeline.property("n-text");
+    let current: i32 = pipeline.property("current-text");
+    let (next, enabled) = next_subtitle(current, count, session.subtitles_on);
+    let flags = pipeline.property_value("flags");
+    let Some(class) = gst::glib::FlagsClass::with_type(flags.type_()) else {
+        return;
+    };
+    let Some(builder) = class.builder_with_value(flags) else {
+        return;
+    };
+    let builder = if enabled {
+        builder.set_by_nick("text")
+    } else {
+        builder.unset_by_nick("text")
+    };
+    if let Some(value) = builder.build() {
+        pipeline.set_property_from_value("flags", &value);
+    }
+    if enabled {
+        pipeline.set_property("current-text", next);
+    }
+    session.subtitles_on = enabled;
+}
+
+fn cycle_audio(session: &Session) {
+    let Some(video) = &session.video else {
+        return;
+    };
+    let pipeline = video.pipeline();
+    let count: i32 = pipeline.property("n-audio");
+    if count > 1 {
+        let current: i32 = pipeline.property("current-audio");
+        pipeline.set_property("current-audio", (current + 1) % count);
+    }
+}
+
+fn apply(app: &mut App, command: PlayerCommand) -> Task<Message> {
+    app.video.show_controls();
+    if matches!(command, PlayerCommand::Stop) {
+        return finish(app, EndReason::Quit);
+    }
+    let Some(session) = &mut app.video.session else {
+        return Task::none();
+    };
+    match command {
+        PlayerCommand::TogglePause => {
+            if let Some(paused) = session.video.as_ref().map(|v| !v.paused()) {
+                return apply(app, PlayerCommand::SetPaused(paused));
+            }
+        }
+        PlayerCommand::SetPaused(paused) => {
+            if let Some(video) = &mut session.video
+                && video.paused() != paused
+            {
+                video.set_paused(paused);
+                session.emit(PlayerEvent::Paused(paused));
+            }
+        }
+        PlayerCommand::SeekRelative(delta) => {
+            let position = session.position();
+            seek_to(session, position + delta);
+        }
+        PlayerCommand::SeekAbsolute(position) => seek_to(session, position),
+        PlayerCommand::CycleSubtitle => cycle_subtitle(session),
+        PlayerCommand::CycleAudio => cycle_audio(session),
+        PlayerCommand::Next => {
+            let index = session.playlist.next_index();
+            return jump(app, index);
+        }
+        PlayerCommand::Previous => {
+            let index = session.playlist.previous_index();
+            return jump(app, index);
+        }
+        PlayerCommand::Stop => {}
+    }
+    Task::none()
+}
+
+fn on_command(app: &mut App, command: Command) -> Task<Message> {
+    match command {
+        Command::Open(request, events) => {
+            app.home.hero.stop();
+            let request = *request;
+            let headers = request
+                .http_headers
+                .iter()
+                .map(|h: &SecretString| h.expose_secret().to_owned())
+                .collect();
+            app.video.session = Some(Session {
+                events,
+                headers,
+                playlist: Playlist {
+                    items: vec![request.first],
+                    index: 0,
+                },
+                video: None,
+                playhead: Playhead::default(),
+                subtitles_on: true,
+                last_position: Instant::now(),
+                segments: vec![],
+                auto_skipped: vec![],
+                previews: None,
+                sheets: HashMap::new(),
+            });
+            app.video.show_controls();
+            load(app, 0)
+        }
+        Command::Append(item) => {
+            if let Some(session) = &mut app.video.session {
+                session.playlist.items.push(*item);
+            }
+            Task::none()
+        }
+        Command::Segments(index, segments) => {
+            if let Some(session) = &mut app.video.session
+                && session.playlist.index == index
+            {
+                session.segments = segments;
+            }
+            Task::none()
+        }
+        Command::Previews(index, previews) => {
+            if let Some(session) = &mut app.video.session
+                && session.playlist.index == index
+            {
+                session.previews = Some(previews);
+            }
+            Task::none()
+        }
+        Command::Control(command) => apply(app, command),
+    }
+}
+
+fn on_prepared(app: &mut App, generation: u64, result: Result<Prepared, String>) -> Task<Message> {
+    if generation != app.video.generation {
+        if let Ok(stale) = result {
+            discard(&stale);
+        }
+        return Task::none();
+    }
+    let opened = result.and_then(|prepared| {
+        Video::from_gst_pipeline(prepared.pipeline, prepared.sink, None).map_err(|e| e.to_string())
+    });
+    match opened {
+        Ok(mut video) => {
+            video.set_volume(app.video.volume);
+            let Some(session) = &mut app.video.session else {
+                return Task::none();
+            };
+            session.emit(PlayerEvent::Started {
+                index: session.playlist.index,
+            });
+            session.report_position(&video);
+            session.last_position = Instant::now();
+            session.video = Some(video);
+            Task::none()
+        }
+        Err(error) => {
+            app.toast(format!("Playback failed: {error}"), false);
+            finish(app, EndReason::Error(error))
+        }
+    }
+}
+
+pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
+    match msg {
+        Msg::Command(command) => return on_command(app, command),
+        Msg::Prepared(generation, result) => return on_prepared(app, generation, result),
+        Msg::EndOfStream => return end_item(app),
+        Msg::Skip => return skip(app),
+        Msg::Tick => {
+            if let Some(session) = &mut app.video.session
+                && session.last_position.elapsed() >= POSITION_INTERVAL
+                && let Some(video) = &session.video
+            {
+                session.report_position(video);
+                session.last_position = Instant::now();
+            }
+            let config = app.config.player;
+            if app.video.seek_preview.is_none()
+                && let Some(session) = &mut app.video.session
+                && let Some((index, _, SkipMode::Auto)) = session.skippable(&config)
+                && !session.auto_skipped.contains(&index)
+            {
+                session.auto_skipped.push(index);
+                return skip(app);
+            }
+        }
+        Msg::Activity => app.video.show_controls(),
+        Msg::Control(command) => return apply(app, command),
+        Msg::Key(key) if app.video.is_active() => {
+            return match key {
+                Key::Pause => apply(app, PlayerCommand::TogglePause),
+                Key::Back => apply(app, PlayerCommand::SeekRelative(-SEEK_STEP)),
+                Key::Forward => apply(app, PlayerCommand::SeekRelative(SEEK_STEP)),
+                Key::Fullscreen => update(app, Msg::ToggleFullscreen),
+                Key::Mute => update(app, Msg::ToggleMute),
+                Key::Skip => skip(app),
+            };
+        }
+        Msg::Key(_) => {}
+        Msg::Stop => return apply(app, PlayerCommand::Stop),
+        Msg::ToggleFullscreen => {
+            app.video.fullscreen = !app.video.fullscreen;
+            return set_fullscreen(app.video.fullscreen);
+        }
+        Msg::SeekPreview(position) => {
+            app.video.show_controls();
+            app.video.seek_preview = Some(position);
+            return fetch_sheet(app, position);
+        }
+        Msg::SeekHover(position) => {
+            app.video.show_controls();
+            app.video.hovered = position;
+            if let Some(position) = position {
+                return fetch_sheet(app, position);
+            }
+        }
+        Msg::Sheet(generation, sheet, result) => {
+            if generation != app.video.generation {
+                return Task::none();
+            }
+            match result {
+                Ok(bytes) => {
+                    if let Some(session) = &mut app.video.session {
+                        let handle = Handle::from_bytes(bytes);
+                        session.sheets.insert(sheet, Some(handle));
+                    }
+                }
+                Err(error) => tracing::debug!(%error, "a sheet of previews is missing"),
+            }
+        }
+        Msg::SeekCommit => {
+            if let Some(position) = app.video.seek_preview.take() {
+                return apply(app, PlayerCommand::SeekAbsolute(position));
+            }
+        }
+        Msg::Volume(volume) => set_volume(app, volume),
+        Msg::ToggleMute => {
+            let state = &mut app.video;
+            if state.volume > 0.0 {
+                state.unmuted_volume = state.volume;
+                set_volume(app, 0.0);
+            } else {
+                let restored = app.video.unmuted_volume.max(0.05);
+                set_volume(app, restored);
+            }
+        }
+    }
+    Task::none()
+}
+
+/// Gets the sheet with the preview for `position`, once per sheet and item.
+fn fetch_sheet(app: &mut App, position: f64) -> Task<Message> {
+    let generation = app.video.generation;
+    let Some(session) = &mut app.video.session else {
+        return Task::none();
+    };
+    let Some(previews) = &session.previews else {
+        return Task::none();
+    };
+    let Some(sheet) = previews.tile_at(position).map(|tile| tile.sheet) else {
+        return Task::none();
+    };
+    if session.sheets.contains_key(&sheet) {
+        return Task::none();
+    }
+    session.sheets.insert(sheet, None);
+    let (core, previews) = (app.core.clone(), previews.clone());
+    ui::perform(
+        async move { core.preview_sheet(&previews, sheet).await },
+        move |result| Message::Video(Msg::Sheet(generation, sheet, result)),
+    )
+}
+
+fn set_volume(app: &mut App, volume: f64) {
+    app.video.show_controls();
+    app.video.volume = volume;
+    if let Some(video) = app.video.session.as_mut().and_then(|s| s.video.as_mut()) {
+        video.set_volume(volume);
+    }
+}
+
+/// Icon-Button über dem Video. Ohne Nachricht ist er abgeschwächt.
+fn control<'a>(icon: Icon, size: f32, message: Option<Msg>, label: &'a str) -> Element<'a, Msg> {
+    ui::icon_button(
+        icon,
+        size,
+        theme::ON_VIDEO,
+        message,
+        label,
+        theme::icon_button,
+    )
+}
+
+/// Wie `control`, aber farbig hervorgehoben, solange die Funktion an ist.
+fn toggle<'a>(icon: Icon, on: bool, message: Msg, label: &'a str) -> Element<'a, Msg> {
+    let color = if on { theme::WATCH } else { theme::ON_VIDEO };
+    ui::icon_button(icon, 22.0, color, Some(message), label, theme::icon_button)
+}
+
+fn top_bar<'a>(title: &'a str) -> Element<'a, Msg> {
+    let (series, episode) = ui::split_title(title);
+    let mut heading = column![
+        text(ui::ellipsize(series, 90))
+            .size(theme::T_TITLE)
+            .font(theme::DISPLAY)
+            .color(theme::ON_VIDEO)
+    ]
+    .spacing(2);
+    if let Some(episode) = episode {
+        heading = heading.push(
+            text(ui::ellipsize(&episode, 110))
+                .size(theme::T_SMALL)
+                .color(theme::ON_VIDEO_MUTED),
+        );
+    }
+    container(
+        row![
+            control(Icon::ArrowBack, 24.0, Some(Msg::Stop), "Back (Esc)"),
+            heading
+        ]
+        .spacing(14)
+        .align_y(Center),
+    )
+    .padding(iced::padding::top(18).left(20).right(28).bottom(56))
+    .width(Fill)
+    .style(theme::scrim_top)
+    .into()
+}
+
+/// Rückspulen, Wiedergabe und Vorspulen in der Bildmitte, wie bei Streaming-Diensten.
+fn center_controls<'a>(video: &'a Video) -> Element<'a, Msg> {
+    let command = Msg::Control;
+    let play = if video.paused() {
+        (Icon::Play, "Play (Space)")
+    } else {
+        (Icon::Pause, "Pause (Space)")
+    };
+    center(
+        row![
+            control(
+                Icon::Replay10,
+                34.0,
+                Some(command(PlayerCommand::SeekRelative(-SEEK_STEP))),
+                "Back 10 s (Left)",
+            ),
+            ui::icon_button(
+                play.0,
+                40.0,
+                theme::ON_VIDEO,
+                Some(command(PlayerCommand::TogglePause)),
+                play.1,
+                theme::play_button,
+            ),
+            control(
+                Icon::Forward10,
+                34.0,
+                Some(command(PlayerCommand::SeekRelative(SEEK_STEP))),
+                "Forward 10 s (Right)",
+            ),
+        ]
+        .spacing(36)
+        .align_y(Center),
+    )
+    .into()
+}
+
+fn volume_icon(volume: f64) -> Icon {
+    match volume {
+        v if v <= 0.0 => Icon::VolumeOff,
+        v if v < 0.5 => Icon::VolumeLow,
+        _ => Icon::Volume,
+    }
+}
+
+fn bottom_bar<'a>(state: &'a State, session: &'a Session, video: &'a Video) -> Element<'a, Msg> {
+    let duration = video.duration().as_secs_f64().max(1.0);
+    let position = state
+        .seek_preview
+        .unwrap_or_else(|| session.position())
+        .min(duration);
+    let command = Msg::Control;
+    let playlist = &session.playlist;
+    let previous = playlist
+        .previous_index()
+        .map(|_| command(PlayerCommand::Previous));
+    let next = playlist.next_index().map(|_| command(PlayerCommand::Next));
+    let play = if video.paused() {
+        (Icon::Play, "Play (Space)")
+    } else {
+        (Icon::Pause, "Pause (Space)")
+    };
+    let time = |seconds: f64| {
+        text(ui::format_time(seconds))
+            .size(theme::T_SMALL)
+            .width(TIME_WIDTH)
+    };
+    let track = responsive(move |size| {
+        mouse_area(
+            slider(0.0..=duration, position, Msg::SeekPreview)
+                .on_release(Msg::SeekCommit)
+                .height(18)
+                .style(theme::seek_slider),
+        )
+        .on_move(move |at| {
+            let share = f64::from(at.x / size.width.max(1.0)).clamp(0.0, 1.0);
+            Msg::SeekHover(Some(share * duration))
+        })
+        .on_exit(Msg::SeekHover(None))
+        .into()
+    })
+    .height(18);
+    let seek = row![
+        time(position).color(theme::ON_VIDEO).align_x(Right),
+        track,
+        time(duration).color(theme::ON_VIDEO_MUTED),
+    ]
+    .spacing(TIME_GAP)
+    .align_y(Center);
+    // Wiedergabe zwischen den Episoden-Sprüngen, wie bei Streaming-Diensten.
+    let left = row![
+        control(Icon::SkipPrevious, 22.0, previous, "Previous episode"),
+        control(
+            play.0,
+            26.0,
+            Some(command(PlayerCommand::TogglePause)),
+            play.1
+        ),
+        control(Icon::SkipNext, 22.0, next, "Next episode"),
+        row![
+            control(
+                volume_icon(state.volume),
+                22.0,
+                Some(Msg::ToggleMute),
+                "Mute (M)"
+            ),
+            container(
+                slider(0.0..=1.0, state.volume, Msg::Volume)
+                    .step(0.01)
+                    .height(18)
+                    .style(theme::volume_slider)
+            )
+            .width(96),
+        ]
+        .spacing(2)
+        .align_y(Center),
+    ]
+    .spacing(6)
+    .align_y(Center);
+    let fullscreen = if state.fullscreen {
+        (Icon::FullscreenExit, "Exit full screen (F)")
+    } else {
+        (Icon::Fullscreen, "Full screen (F)")
+    };
+    let right = row![
+        toggle(
+            Icon::Subtitles,
+            session.subtitles_on,
+            command(PlayerCommand::CycleSubtitle),
+            "Subtitles (Ctrl+J)"
+        ),
+        control(
+            Icon::Audio,
+            22.0,
+            Some(command(PlayerCommand::CycleAudio)),
+            "Audio track (Ctrl+K)"
+        ),
+        control(
+            fullscreen.0,
+            22.0,
+            Some(Msg::ToggleFullscreen),
+            fullscreen.1
+        ),
+    ]
+    .spacing(6)
+    .align_y(Center);
+    container(column![seek, row![left, ui::spacer(), right].align_y(Center)].spacing(10))
+        .padding(
+            iced::padding::top(64)
+                .left(BAR_PADDING)
+                .right(BAR_PADDING)
+                .bottom(18),
+        )
+        .width(Fill)
+        .style(theme::scrim_bottom)
+        .into()
+}
+
+fn loading<'a>() -> Element<'a, Msg> {
+    center(
+        column![
+            ui::icon(
+                Icon::Play,
+                34.0,
+                Color {
+                    a: 0.35,
+                    ..theme::ON_VIDEO
+                }
+            ),
+            text("Loading")
+                .size(theme::T_SMALL)
+                .color(theme::ON_VIDEO_MUTED),
+        ]
+        .spacing(12)
+        .align_x(Center),
+    )
+    .into()
+}
+
+/// The button that skips the segment on screen. It shows for as long as the segment plays,
+/// also while the other controls are hidden, and keeps its place above them.
+fn skip_button<'a>(session: &Session, config: &PlayerConfig) -> Option<Element<'a, Msg>> {
+    let (_, segment, _) = session.skippable(config)?;
+    let label = match (session.skip_target(&segment), segment.kind) {
+        (SkipTarget::NextEpisode, _) => "Next episode",
+        (_, SegmentKind::Intro) => "Skip intro",
+        (_, SegmentKind::Recap) => "Skip recap",
+        (_, SegmentKind::Outro) => "Skip credits",
+    };
+    let skip = button(
+        row![
+            text(label).size(theme::T_BODY).font(theme::SEMIBOLD),
+            ui::icon(Icon::SkipNext, 18.0, theme::ON_VIDEO),
+        ]
+        .spacing(theme::S2)
+        .align_y(Center),
+    )
+    .padding([theme::S3, theme::S4])
+    .style(theme::skip_button)
+    .on_press(Msg::Skip);
+    Some(
+        iced::widget::bottom_right(skip)
+            .padding(iced::padding::bottom(SKIP_BOTTOM).right(theme::S5))
+            .into(),
+    )
+}
+
+/// Left edge of a preview that sits over `share` of the seek bar, in a window of this width.
+fn preview_left(share: f32, window: f32) -> f32 {
+    let start = BAR_PADDING + TIME_WIDTH + TIME_GAP;
+    let track = (window - 2.0 * start).max(0.0);
+    let last = (window - BAR_PADDING - PREVIEW_WIDTH).max(BAR_PADDING);
+    (start + share * track - PREVIEW_WIDTH / 2.0).clamp(BAR_PADDING, last)
+}
+
+/// The picture and time of the place on the seek bar that the pointer or a drag is at.
+fn preview<'a>(state: &State, session: &Session) -> Option<Element<'a, Msg>> {
+    let position = state.seek_preview.or(state.hovered)?;
+    let duration = session.video.as_ref()?.duration().as_secs_f64().max(1.0);
+    let previews = session.previews.as_ref()?;
+    let tile = previews.tile_at(position)?;
+    let height = PREVIEW_WIDTH * previews.height as f32 / previews.width.max(1) as f32;
+    let sheet = session.sheets.get(&tile.sheet).cloned().flatten();
+    let region = Rectangle {
+        x: tile.x,
+        y: tile.y,
+        width: previews.width,
+        height: previews.height,
+    };
+    let share = (position / duration) as f32;
+    Some(
+        responsive(move |size| {
+            let picture: Element<'_, Msg> = match &sheet {
+                // The upper layer of a clipping stack cuts the sheet off at the edge of the
+                // picture. The software renderer ignores the crop's own bounds.
+                Some(sheet) => stack![
+                    Space::new().width(PREVIEW_WIDTH).height(height),
+                    image(sheet.clone())
+                        .crop(region)
+                        .width(PREVIEW_WIDTH)
+                        .height(height)
+                ]
+                .clip(true)
+                .into(),
+                None => Space::new().width(PREVIEW_WIDTH).height(height).into(),
+            };
+            let time = text(ui::format_time(position))
+                .size(theme::T_SMALL)
+                .font(theme::SEMIBOLD)
+                .color(theme::ON_VIDEO);
+            let card = column![container(picture).style(theme::preview), time]
+                .spacing(theme::S2)
+                .align_x(Center);
+            iced::widget::bottom(row![
+                Space::new().width(preview_left(share, size.width)),
+                card
+            ])
+            .padding(iced::padding::bottom(PREVIEW_BOTTOM))
+            .into()
+        })
+        .into(),
+    )
+}
+
+pub fn view(app: &App) -> Element<'_, Message> {
+    let state = &app.video;
+    let Some(session) = &state.session else {
+        return Space::new().into();
+    };
+    let picture: Element<'_, Msg> = match &session.video {
+        Some(video) => VideoPlayer::new(video)
+            .width(Fill)
+            .height(Fill)
+            .content_fit(ContentFit::Contain)
+            .on_end_of_stream(Msg::EndOfStream)
+            .into(),
+        None => loading(),
+    };
+    let visible = state.controls_visible();
+    let surface = mouse_area(
+        container(picture)
+            .width(Fill)
+            .height(Fill)
+            .style(theme::video),
+    )
+    .on_move(|_| Msg::Activity)
+    .on_press(Msg::Control(PlayerCommand::TogglePause))
+    .on_double_click(Msg::ToggleFullscreen)
+    .interaction(if visible {
+        Interaction::Idle
+    } else {
+        Interaction::Hidden
+    });
+    let mut layers = stack![surface].width(Fill).height(Fill);
+    if visible {
+        let (middle, bottom): (Element<'_, Msg>, Element<'_, Msg>) = match &session.video {
+            Some(video) => (center_controls(video), bottom_bar(state, session, video)),
+            None => (Space::new().height(Fill).into(), Space::new().into()),
+        };
+        layers = layers.push(column![
+            top_bar(session.title()),
+            container(middle).height(Fill),
+            bottom
+        ]);
+    }
+    // The preview takes the place of the skip button while it shows.
+    let over_bar = visible.then(|| preview(state, session)).flatten();
+    layers = layers.push(over_bar.or_else(|| skip_button(session, &app.config.player)));
+    Element::from(layers).map(Message::Video)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(title: &str) -> PlayItem {
+        PlayItem {
+            url: SecretString::from("http://server/video"),
+            title: title.to_owned(),
+            start_secs: None,
+            subtitles: vec![],
+        }
+    }
+
+    #[test]
+    fn playlist_only_moves_within_its_items() {
+        let mut list = Playlist {
+            items: vec![item("a")],
+            index: 0,
+        };
+        assert_eq!(list.next_index(), None);
+        assert_eq!(list.previous_index(), None);
+        list.items.push(item("b"));
+        assert_eq!(list.next_index(), Some(1));
+        list.index = 1;
+        assert_eq!(list.next_index(), None);
+        assert_eq!(list.previous_index(), Some(0));
+    }
+
+    #[test]
+    fn a_jump_counts_from_where_the_last_one_leads() {
+        let playhead = Playhead::default();
+        assert_eq!(playhead.read(Some(100.0)), 100.0);
+        // The player is silent while it loads.
+        playhead.jump(playhead.read(None) + 10.0);
+        playhead.jump(playhead.read(None) + 10.0);
+        assert_eq!(playhead.read(None), 120.0);
+        assert_eq!(playhead.read(Some(120.5)), 120.5);
+    }
+
+    #[test]
+    fn a_preview_follows_the_pointer_but_stays_in_the_window() {
+        assert_eq!(preview_left(0.0, 1360.0), BAR_PADDING);
+        assert_eq!(
+            preview_left(0.5, 1360.0),
+            1360.0 / 2.0 - PREVIEW_WIDTH / 2.0
+        );
+        assert_eq!(
+            preview_left(1.0, 1360.0),
+            1360.0 - BAR_PADDING - PREVIEW_WIDTH
+        );
+        assert_eq!(preview_left(1.0, 100.0), BAR_PADDING, "a tiny window");
+    }
+
+    #[test]
+    fn subtitles_cycle_through_tracks_then_off_then_first() {
+        assert_eq!(next_subtitle(0, 2, true), (1, true));
+        assert_eq!(next_subtitle(1, 2, true), (1, false));
+        assert_eq!(next_subtitle(1, 2, false), (0, true));
+        assert_eq!(next_subtitle(-1, 0, true), (-1, false));
+    }
+
+    #[test]
+    fn auth_headers_keep_colons_in_their_value() {
+        assert_eq!(
+            split_header("Authorization: MediaBrowser Token=\"a:b\""),
+            Some(("Authorization", "MediaBrowser Token=\"a:b\""))
+        );
+        assert_eq!(split_header("broken"), None);
+    }
+
+    #[tokio::test]
+    async fn the_backend_hands_commands_to_the_interface() {
+        let (commands, mut receiver) = mpsc::unbounded_channel();
+        let player = EmbeddedPlayer { commands };
+        let request = OpenRequest {
+            http_headers: vec![],
+            first: item("a"),
+        };
+
+        let (session, _events) = player.open(request).await.unwrap();
+        session.command(PlayerCommand::TogglePause).await.unwrap();
+        session.append(item("b")).await.unwrap();
+
+        assert!(matches!(receiver.recv().await, Some(Command::Open(..))));
+        assert!(matches!(
+            receiver.recv().await,
+            Some(Command::Control(PlayerCommand::TogglePause))
+        ));
+        assert!(matches!(receiver.recv().await, Some(Command::Append(..))));
+    }
+}
