@@ -30,7 +30,7 @@ $plugins = @(
     'id3demux', 'apetag', 'icydemux', 'hls', 'adaptivedemux2', 'subparse', 'assrender', 'pango'
     'audioparsers', 'videoparsersbad', 'libav', 'dav1d', 'opus', 'opusparse', 'vorbis', 'flac'
     'mpg123', 'vpx', 'audioconvert', 'audioresample', 'volume', 'videoconvertscale'
-    'videofilter', 'deinterlace', 'dvdsub', 'dvdsuboverlay', 'dvbsuboverlay', 'wasapi2', 'wasapi', 'directsound'
+    'videofilter', 'deinterlace', 'dvdsub', 'dvdspu', 'dvbsuboverlay', 'wasapi2', 'wasapi', 'directsound'
 )
 
 $stage = 'dist/stage'
