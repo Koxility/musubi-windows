@@ -31,7 +31,7 @@ impl Paths {
             config_dir: dirs.config_dir().to_path_buf(),
             data_dir: dirs.data_dir().to_path_buf(),
             cache_dir: dirs.cache_dir().to_path_buf(),
-            state_dir: dirs.data_local_dir().join("state"),
+            state_dir: dirs.data_local_dir().with_file_name("logs"),
             autostart_key: r"Software\Microsoft\Windows\CurrentVersion".to_owned(),
             downloads_dir: videos
                 .unwrap_or_else(|| dirs.data_dir().join("downloads"))

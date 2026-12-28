@@ -114,7 +114,7 @@ try {
     $window.WaitForExit()
     Remove-Item "$bin\musubi-demo.exe"
 
-    $log = Get-ChildItem "$env:LOCALAPPDATA\musubi\state" -Filter 'musubi.log*' | Get-Content
+    $log = Get-ChildItem "$env:LOCALAPPDATA\musubi\logs" -Filter 'musubi.log*' | Get-Content
     $log | Set-Content "$out\musubi.log"
     Assert (-not ($log -match 'GStreamer')) 'the log has no complaint about GStreamer'
 
@@ -125,7 +125,7 @@ try {
 }
 finally {
     Save-Screen 'last'
-    Get-ChildItem "$env:LOCALAPPDATA\musubi\state" -Filter 'musubi.log*' -ErrorAction SilentlyContinue |
+    Get-ChildItem "$env:LOCALAPPDATA\musubi\logs" -Filter 'musubi.log*' -ErrorAction SilentlyContinue |
         Get-Content | Set-Content "$out\musubi.log"
     Get-Process musubi, musubi-demo, demo_backend -ErrorAction SilentlyContinue | Stop-Process -Force
     Rename-Item C:\gstreamer-away C:\gstreamer
