@@ -136,6 +136,8 @@ pub struct PlayerConfig {
     pub skip_credits: SkipMode,
     /// Ask TheIntroDB for the times when the Jellyfin server has none.
     pub skip_times_online: bool,
+    /// Let the graphics card decode videos, where it can.
+    pub hardware_decoding: bool,
 }
 
 /// What the player does when a part comes up that can be skipped.
@@ -182,6 +184,7 @@ impl Default for PlayerConfig {
             skip_recap: SkipMode::default(),
             skip_credits: SkipMode::default(),
             skip_times_online: true,
+            hardware_decoding: true,
         }
     }
 }
@@ -356,6 +359,7 @@ mod tests {
         assert!(config.player.autoplay_next);
         assert_eq!(config.player.skip_intro, SkipMode::Button);
         assert!(config.player.skip_times_online);
+        assert!(config.player.hardware_decoding);
 
         std::fs::write(&path, "[player]\nskip_credits = \"auto\"\n").unwrap();
         let player = Config::load(&path).unwrap().player;

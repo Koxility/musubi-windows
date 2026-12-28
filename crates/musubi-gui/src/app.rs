@@ -299,6 +299,7 @@ impl App {
             .setup_needed()
             .then(|| setup::State::new(&config, &auth));
         motion::set_reduced(config.ui.reduce_motion);
+        video::set_hardware_decoding(config.player.hardware_decoding);
         let mut app = Self {
             page,
             previous: page,

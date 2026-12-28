@@ -9,7 +9,8 @@ use crate::anilist_login::{self, Outcome};
 use crate::app::{App, COMMIT, Message, Page, VERSION};
 use crate::icons::Icon;
 use crate::{
-    downloads, hero, motion, quick_connect, setup, sync, theme, ui, updates, whats_new, window,
+    downloads, hero, motion, quick_connect, setup, sync, theme, ui, updates, video, whats_new,
+    window,
 };
 
 /// Whoever answers the online lookup of skip times.
@@ -171,6 +172,7 @@ pub enum Edit {
     NotifyOnServer(bool),
     Skip(SegmentKind, SkipMode),
     SkipTimesOnline(bool),
+    HardwareDecoding(bool),
 }
 
 impl Edit {
@@ -249,6 +251,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 Edit::NotifyOnServer(v) => s.notify_on_server = v,
                 Edit::Skip(kind, mode) => *s.player.skip_mode_mut(kind) = mode,
                 Edit::SkipTimesOnline(v) => s.player.skip_times_online = v,
+                Edit::HardwareDecoding(v) => s.player.hardware_decoding = v,
             }
             if saves {
                 return save(app);
@@ -386,6 +389,9 @@ fn save(app: &mut App) -> Task<Message> {
     }
     let before = std::mem::replace(&mut app.config, core.config());
     motion::set_reduced(app.config.ui.reduce_motion);
+    if app.config.player.hardware_decoding != before.player.hardware_decoding {
+        video::set_hardware_decoding(app.config.player.hardware_decoding);
+    }
     let mut tasks = Vec::new();
     if app.config.ui.keep_running != before.ui.keep_running {
         window::update_tray(app);
@@ -712,12 +718,20 @@ fn player(s: &State) -> Element<'_, Msg> {
     ui::setting_group(
         "Player",
         None,
-        ui::setting(
-            "Play the next episode automatically",
-            None,
-            s.player.autoplay_next,
-            |v| Msg::Edit(Edit::Autoplay(v)),
-        ),
+        ui::setting_list(vec![
+            ui::setting(
+                "Play the next episode automatically",
+                None,
+                s.player.autoplay_next,
+                |v| Msg::Edit(Edit::Autoplay(v)),
+            ),
+            ui::setting(
+                "Decode videos on the graphics card",
+                Some("Turn this off if the picture flickers or stays black."),
+                s.player.hardware_decoding,
+                |v| Msg::Edit(Edit::HardwareDecoding(v)),
+            ),
+        ]),
     )
 }
 

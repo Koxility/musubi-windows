@@ -8,6 +8,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -44,7 +45,7 @@ const REQUIRED_ELEMENTS: [&str; 5] = [
     "souphttpsrc",
     "matroskademux",
 ];
-const VIDEO_SINK: &str = "videoconvert ! videoscale ! appsink name=iced_video drop=true \
+const VIDEO_SINK: &str = "videoconvert n-threads=0 ! videoscale ! appsink name=iced_video drop=true \
                           caps=video/x-raw,format=NV12,pixel-aspect-ratio=1/1";
 const SEEK_STEP: f64 = 10.0;
 const PREROLL_TIMEOUT: u64 = 60;
@@ -220,8 +221,70 @@ fn wait_for_preroll(pipeline: &gst::Pipeline) -> Result<(), String> {
     result.map(|_| ()).map_err(|_| pipeline_error(pipeline))
 }
 
-/// Öffnet einen Stream bis zum ersten Bild. Blockiert und läuft deshalb abseits des UI-Threads.
+/// Whether the decoders of the graphics card take part.
+static HARDWARE: AtomicBool = AtomicBool::new(true);
+
+/// The decoders that Direct3D 11 offers on this computer; none without a suitable card.
+fn hardware_decoders() -> Vec<gst::PluginFeature> {
+    gst::Registry::get()
+        .features_filtered(
+            |feature| {
+                feature.name().starts_with("d3d11")
+                    && feature
+                        .downcast_ref::<gst::ElementFactory>()
+                        .and_then(|factory| factory.metadata("klass"))
+                        .is_some_and(|class| class.contains("Decoder"))
+            },
+            false,
+        )
+        .into_iter()
+        .collect()
+}
+
+/// Puts the decoders of the graphics card before all others, or out of the way. Counts for
+/// videos opened from now on.
+pub fn set_hardware_decoding(on: bool) {
+    HARDWARE.store(on, Ordering::Relaxed);
+    if gst::init().is_err() {
+        return;
+    }
+    let rank = if on {
+        gst::Rank::PRIMARY + 100
+    } else {
+        gst::Rank::NONE
+    };
+    let decoders = hardware_decoders();
+    for decoder in &decoders {
+        decoder.set_rank(rank);
+    }
+    tracing::info!(
+        on,
+        decoders = decoders.len(),
+        "decoding on the graphics card"
+    );
+}
+
+/// Opens a stream up to its first picture. If that fails with the graphics card, the
+/// processor decodes, for this video and the following ones. Blocks, so it runs away from
+/// the UI thread.
 fn prepare(item: &PlayItem, headers: &[String]) -> Result<Prepared, String> {
+    let error = match open_stream(item, headers) {
+        Err(error) if HARDWARE.load(Ordering::Relaxed) && !hardware_decoders().is_empty() => error,
+        result => return result,
+    };
+    set_hardware_decoding(false);
+    let second = open_stream(item, headers);
+    if second.is_ok() {
+        tracing::warn!(%error, "the graphics card could not decode, so the processor does");
+        second
+    } else {
+        // It was not the card's fault.
+        set_hardware_decoding(true);
+        Err(error)
+    }
+}
+
+fn open_stream(item: &PlayItem, headers: &[String]) -> Result<Prepared, String> {
     let description = format!("playbin video-sink=\"{VIDEO_SINK}\"");
     let element = gst::parse::launch(&description).map_err(|e| e.to_string())?;
     element.set_property("uri", item.url.expose_secret());
@@ -1351,6 +1414,23 @@ mod tests {
                 .await;
             plays(format!("{}/{file}", server.uri()), Some("secret")).await;
         }
+    }
+
+    #[test]
+    fn hardware_decoders_step_aside_when_switched_off() {
+        set_hardware_decoding(false);
+        // Without a graphics card there are none, as on most build machines.
+        assert!(
+            hardware_decoders()
+                .iter()
+                .all(|decoder| decoder.rank() == gst::Rank::NONE)
+        );
+        set_hardware_decoding(true);
+        assert!(
+            hardware_decoders()
+                .iter()
+                .all(|decoder| decoder.rank() > gst::Rank::PRIMARY)
+        );
     }
 
     /// Reads the address from `MUSUBI_TEST_HTTPS_VIDEO`. Checks that the TLS library is found.
