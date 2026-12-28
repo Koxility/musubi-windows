@@ -92,15 +92,15 @@ git tag -a vx.y.z -m "Musubi x.y.z" origin/main
 git push origin vx.y.z
 ```
 
-The tag starts `.github/workflows/release.yml`. It runs the same build and checks as every push and publishes a GitHub release only if all of them pass, with the CHANGELOG section as its notes. The setup is attached twice: as `musubi-x.y.z-x86_64-setup.exe`, which the app downloads for an update, and as `musubi-x86_64-setup.exe` for the version-less `releases/latest/download/` link in the README and on the website.
+The tag starts `.github/workflows/release.yml`. It runs the same build and checks as every push and publishes a GitHub release only if all of them pass, with the CHANGELOG section as its notes. The setup is attached twice: as `musubi-x.y.z-x86_64.msi`, which the app downloads for an update, and as `musubi-x86_64.msi` for the version-less `releases/latest/download/` link in the README and on the website.
 
 ### The setup
 
-`packaging/package.ps1 x.y.z` packs it after `cargo build --release --locked -p musubi`. It collects the programs, the GStreamer plugins named in the script and every library they load, and runs Inno Setup 6 on `packaging/musubi.iss`. It refuses to run when the version doesn't match `Cargo.toml` or the CHANGELOG has no section for it.
+`packaging/package.ps1 x.y.z` packs it after `cargo build --release --locked -p musubi`. It collects the programs, the GStreamer plugins named in the script and every library they load, and builds an MSI from `packaging/musubi.wxs` with WiX 3.14. It refuses to run when the version doesn't match `Cargo.toml` or the CHANGELOG has no section for it.
 
 A format that does not play in the installed app, but does with a full GStreamer, needs another plugin in that list. Check its licence first: nothing under the GPL may go in.
 
-`AppId` in `musubi.iss` must stay the same for good. Windows and the app recognise an installation by it.
+`UpgradeCode` in `musubi.wxs` must stay the same for good. Windows recognises earlier versions by it. With `-WithNext` the script also builds the same files as a newer version, which the smoke test updates to.
 
 ### The website
 

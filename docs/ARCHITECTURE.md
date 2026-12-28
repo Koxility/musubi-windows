@@ -68,6 +68,7 @@ Videos play through `iced_video_player` on GStreamer.
 - `musubi-player` defines the `PlayerBackend` trait with commands and events. The GUI's `EmbeddedPlayer` implements it, so progress tracking and sync stay in the core and are tested there with a scripted player.
 - Streams open off the UI thread; afterwards the GStreamer objects live on the UI thread.
 - The setup ships GStreamer. It keeps the folders of the official binaries (`bin`, `lib/gstreamer-1.0`, `lib/gio/modules`), because GStreamer looks for its plugins relative to its own DLL. So no environment variables are needed, which the app could not set without `unsafe`. `packaging/package.ps1` names the plugins one by one, and none under the GPL.
+- The Direct3D 11 decoders of the graphics card come first (`video::set_hardware_decoding` sets their rank). If a video does not open with them, the processor decodes from then on, and a setting turns them off for good. The pictures still pass through main memory, because `iced_video_player` takes them from there.
 - If GStreamer or a required plugin is missing, the app starts anyway. It shows a notice, and playing a title fails with a hint to install Musubi again. Everything else, including AniList management, keeps working.
 
 ### Persistence: SQLite on its own thread
@@ -203,7 +204,7 @@ The rate limiter starts at the measured limit of 30 requests per minute, adopts 
 
 - **Check.** One request to GitHub's "latest release" endpoint; the tag is compared with the running version. A failed check is logged and shown as "up to date".
 - **How the copy was installed** decides the rest: the setup notes its folder in the registry, and the running program either sits below it or does not.
-- **Installed copy.** The setup of the new release and its `.sha256` are downloaded to the cache directory and compared. A mismatch keeps nothing. Then `updates::tick` in the GUI waits until nothing is playing or being edited, the app quits, and `main` starts the setup as its last act, because Windows does not let anyone replace a running program. The setup runs without questions, waits until the program file is free, and starts Musubi again, in the tray if it was there. It does so too when it failed, so the user is never left without the app.
+- **Installed copy.** The setup of the new release and its `.sha256` are downloaded to the cache directory and compared. A mismatch keeps nothing. Then `updates::tick` in the GUI waits until nothing is playing or being edited, the app quits, and `main` hands over to a shell as its last act, because Windows does not let anyone replace a running program. The shell runs the MSI with only a progress bar and then starts Musubi again, in the tray if it was there. It does so too when the setup failed, so the user is never left without the app.
 - **Anything else** gets a dialog with the release page.
 
 ## Security
@@ -236,7 +237,6 @@ The rate limiter starts at the measured limit of 30 requests per minute, adopts 
 - Custom CA certificates are taken from the system store only.
 - The interface is English only.
 - Release builds are x86_64 only and not signed.
-- Videos are decoded on the CPU. The Direct3D plugins of GStreamer are not shipped, because they have not been tested on real hardware.
 
 ## Possible extensions
 

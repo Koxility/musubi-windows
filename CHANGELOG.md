@@ -11,6 +11,7 @@ All notable changes to Musubi for Windows are documented here. The format follow
 - Musubi runs on Windows 10 and 11, with everything the Linux version 0.10.5 can do.
 - A setup that needs no administrator and brings everything for playback along.
 - Updates install with one click.
+- Videos are decoded on the graphics card, where it can.
 
 [Unreleased]: https://github.com/Koxility/musubi-windows/compare/v0.10.5...HEAD
 [0.10.5]: https://github.com/Koxility/musubi-windows/releases/tag/v0.10.5

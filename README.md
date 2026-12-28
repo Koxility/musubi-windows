@@ -59,13 +59,13 @@ On Linux? That version lives in [Koxility/musubi](https://github.com/Koxility/mu
 
 ### Setup
 
-1. Download [**musubi-x86_64-setup.exe**](https://github.com/Koxility/musubi-windows/releases/latest/download/musubi-x86_64-setup.exe).
+1. Download [**musubi-x86_64.msi**](https://github.com/Koxility/musubi-windows/releases/latest/download/musubi-x86_64.msi).
 2. Run it. It installs Musubi for your user, needs no administrator, and brings everything for playback along.
 
-The setup is not signed yet, so Windows may show *Windows protected your PC*. Click *More info*, then *Run anyway*. To make sure the file is the one from this page, compare its checksum with the [published one](https://github.com/Koxility/musubi-windows/releases/latest/download/musubi-x86_64-setup.exe.sha256):
+If Windows shows *Windows protected your PC*, click *More info*, then *Run anyway*. To make sure the file is the one from this page, compare its checksum with the [published one](https://github.com/Koxility/musubi-windows/releases/latest/download/musubi-x86_64.msi.sha256):
 
 ```powershell
-Get-FileHash musubi-x86_64-setup.exe
+Get-FileHash musubi-x86_64.msi
 ```
 
 To remove Musubi, uninstall it under *Settings → Apps* in Windows. Your settings, data and downloads stay; [Configuration](#configuration) lists where they are.
@@ -227,6 +227,7 @@ skip_intro = "button"       # "off", "button" or "auto"
 skip_recap = "button"
 skip_credits = "button"
 skip_times_online = true    # ask TheIntroDB when Jellyfin has no times
+hardware_decoding = true    # decode on the graphics card, where it can
 
 [notifications]
 new_episodes = true         # tell me when an episode I am waiting for has aired
@@ -263,6 +264,7 @@ size = "medium"
 ## Troubleshooting
 
 - **Video playback is not available.** Files of Musubi are missing. Run the setup again; everything except playback works without them.
+- **The picture flickers, stutters or stays black.** Turn off *Decode videos on the graphics card* under *Settings → Playback*, and update the driver of your graphics card.
 - **No notifications.** Check that Musubi is allowed under *Settings → System → Notifications* in Windows and that *Do not disturb* is off.
 - **No media controls.** The N editions of Windows need the *Media Feature Pack*, an optional feature in the Windows settings.
 - **AniList changes do not arrive.** They are queued while AniList is unreachable or rate-limited and sent later. The *Sync* page lists what is waiting.
