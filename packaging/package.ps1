@@ -3,10 +3,14 @@
 #   cargo build --release --locked -p musubi
 #   packaging/package.ps1 0.10.5
 #
-# Needs GStreamer (GSTREAMER_1_0_ROOT_MSVC_X86_64), Visual Studio and Inno Setup 6. Produces
+# Needs GStreamer (GSTREAMER_1_0_ROOT_MSVC_X86_64), Visual Studio and WiX 3.14. Produces
 # in dist/: the setup under its versioned and its version-less name, a .sha256 file for each,
 # and notes.md with the CHANGELOG section of that version.
-param([Parameter(Mandatory)][string]$Version)
+param(
+    [Parameter(Mandatory)][string]$Version,
+    # Also builds dist/next/musubi.msi, the same files as a newer version, to test updates.
+    [switch]$WithNext
+)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 Set-Location (Join-Path $PSScriptRoot '..')
@@ -30,7 +34,7 @@ $plugins = @(
     'id3demux', 'apetag', 'icydemux', 'hls', 'adaptivedemux2', 'subparse', 'assrender', 'pango'
     'audioparsers', 'videoparsersbad', 'libav', 'dav1d', 'opus', 'opusparse', 'vorbis', 'flac'
     'mpg123', 'vpx', 'audioconvert', 'audioresample', 'volume', 'videoconvertscale'
-    'videofilter', 'deinterlace', 'dvdsub', 'dvdspu', 'dvbsuboverlay', 'wasapi2', 'wasapi', 'directsound'
+    'videofilter', 'deinterlace', 'd3d11', 'dvdsub', 'dvdspu', 'dvbsuboverlay', 'wasapi2', 'wasapi', 'directsound'
 )
 
 $stage = 'dist/stage'
@@ -76,12 +80,35 @@ Copy-Item crates/musubi-gui/fonts/*-OFL.txt, crates/musubi-gui/icons/Lucide-LICE
 Copy-Item packaging/GStreamer.txt "$stage/licenses"
 if (Test-Path "$gst/share/licenses") { Copy-Item "$gst/share/licenses" "$stage/licenses/gstreamer" -Recurse }
 
-$iscc = "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe"
-& $iscc /Qp "/DVersion=$Version" packaging/musubi.iss
-if ($LASTEXITCODE) { throw 'Inno Setup failed' }
+# The licence as the setup shows it.
+$text = (Get-Content LICENSE -Raw) -replace '([\\{}])', '\$1' -replace "`r?`n`r?`n", '\par\par ' -replace "`r?`n", ' '
+[IO.File]::WriteAllText("$PWD/dist/license.rtf", "{\rtf1\ansi\deff0{\fonttbl{\f0 Segoe UI;}}\fs18 $text}")
 
-Copy-Item "dist/musubi-$Version-x86_64-setup.exe" dist/musubi-x86_64-setup.exe
-foreach ($name in "musubi-$Version-x86_64-setup.exe", 'musubi-x86_64-setup.exe') {
+$wix = "$env:WIX\bin"
+function Invoke-Wix([string]$tool) {
+    & "$wix\$tool.exe" -nologo @args
+    if ($LASTEXITCODE) { throw "$tool failed" }
+}
+Invoke-Wix heat dir dist\stage -cg Files -dr INSTALLFOLDER -srd -sreg -scom -sfrag -ag -platform x64 -var var.Stage -out dist\files.wxs
+function New-Setup([string]$number, [string]$file, [string]$compression) {
+    Invoke-Wix candle -arch x64 -ext WixUtilExtension "-dVersion=$number" -dStage=dist\stage -out dist\ packaging\musubi.wxs dist\files.wxs
+    # These checks ask every file in a user's profile for a registry value of its own, which only
+    # matters when several users share one installation.
+    Invoke-Wix light -ext WixUIExtension -ext WixUtilExtension -cultures:en-us -spdb "-dcl:$compression" `
+        -sice:ICE38 -sice:ICE64 -sice:ICE91 -sice:ICE61 `
+        -out $file dist\musubi.wixobj dist\files.wixobj
+}
+New-Setup $Version "dist\musubi-$Version-x86_64.msi" high
+if ($WithNext) {
+    $parts = $Version.Split('.')
+    New-Setup "$($parts[0]).$($parts[1]).$([int]$parts[2] + 1)" dist\next\musubi.msi none
+    $hash = (Get-FileHash dist/next/musubi.msi -Algorithm SHA256).Hash.ToLower()
+    [IO.File]::WriteAllText("$PWD/dist/next/musubi.msi.sha256", "$hash  musubi.msi`n")
+}
+Remove-Item dist\*.wixobj, dist\files.wxs, dist\license.rtf
+
+Copy-Item "dist/musubi-$Version-x86_64.msi" dist/musubi-x86_64.msi
+foreach ($name in "musubi-$Version-x86_64.msi", 'musubi-x86_64.msi') {
     $hash = (Get-FileHash "dist/$name" -Algorithm SHA256).Hash.ToLower()
     [IO.File]::WriteAllText("$PWD/dist/$name.sha256", "$hash  $name`n")
 }

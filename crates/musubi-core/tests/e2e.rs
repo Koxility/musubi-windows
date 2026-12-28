@@ -1794,9 +1794,9 @@ const SETUP: &[u8] = b"a setup";
 /// SHA-256 of [`SETUP`].
 const SETUP_SHA256: &str = "65ebedb652fdfa1da9929edb8c3d274bbb050e241a5fee62f5269dbb5154fe31";
 
-/// Serves a release whose setup is [`SETUP`], published with `checksum`.
-async fn mock_setup(github: &MockServer, checksum: &str) {
-    let file = "musubi-99.0.0-x86_64-setup.exe";
+/// Serves a release with this setup, published with `checksum`.
+async fn mock_setup(github: &MockServer, setup: Vec<u8>, checksum: &str) {
+    let file = "musubi-99.0.0-x86_64.msi";
     let asset = |name: &str| {
         json!({
             "name": name,
@@ -1808,7 +1808,7 @@ async fn mock_setup(github: &MockServer, checksum: &str) {
     mock_release(github, release).await;
     Mock::given(method("GET"))
         .and(path(format!("/dl/{file}")))
-        .respond_with(ResponseTemplate::new(200).set_body_bytes(SETUP))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(setup))
         .mount(github)
         .await;
     Mock::given(method("GET"))
@@ -1822,7 +1822,7 @@ async fn mock_setup(github: &MockServer, checksum: &str) {
 async fn an_installed_copy_hands_over_to_the_new_setup() {
     let dir = tempfile::tempdir().unwrap();
     let github = MockServer::start().await;
-    mock_setup(&github, SETUP_SHA256).await;
+    mock_setup(&github, SETUP.to_vec(), SETUP_SHA256).await;
     let core = update_core(dir.path(), &github, InstallKind::Setup).await;
 
     let update = core.check_for_update().await.unwrap().expect("an update");
@@ -1832,15 +1832,18 @@ async fn an_installed_copy_hands_over_to_the_new_setup() {
 
     core.prepare_restart(true).unwrap();
     let command = core.replacement().expect("the setup");
-    assert_eq!(std::fs::read(command.get_program()).unwrap(), SETUP);
-    assert!(command.get_args().any(|arg| arg == "/TRAY=1"));
+    let setup = command
+        .get_envs()
+        .find_map(|(name, value)| value.filter(|_| name == "MUSUBI_SETUP"))
+        .expect("the path of the setup");
+    assert_eq!(std::fs::read(setup).unwrap(), SETUP);
 }
 
 #[tokio::test]
 async fn a_setup_that_fails_its_checksum_is_not_kept() {
     let dir = tempfile::tempdir().unwrap();
     let github = MockServer::start().await;
-    mock_setup(&github, &"0".repeat(64)).await;
+    mock_setup(&github, SETUP.to_vec(), &"0".repeat(64)).await;
     let core = update_core(dir.path(), &github, InstallKind::Setup).await;
 
     let update = core.check_for_update().await.unwrap().expect("an update");
@@ -1849,6 +1852,34 @@ async fn a_setup_that_fails_its_checksum_is_not_kept() {
     assert!(matches!(result, Err(CoreError::Update(_))), "{result:?}");
     assert!(core.prepare_restart(false).is_err());
     assert!(!dir.path().join("profile/cache/update").exists());
+}
+
+/// Part of `packaging/smoke-test.ps1`, which runs it from the folder of an installed Musubi
+/// and names the setup to install and its checksum. Everything but the click is real.
+#[tokio::test]
+#[ignore = "replaces the installed Musubi"]
+#[expect(clippy::zombie_processes, reason = "the setup outlives this process")]
+async fn updates_itself() {
+    let setup = std::env::var("MUSUBI_TEST_SETUP").expect("the path of a setup");
+    let checksum = std::fs::read_to_string(format!("{setup}.sha256")).unwrap();
+    let checksum = checksum.split_whitespace().next().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let github = MockServer::start().await;
+    mock_setup(&github, std::fs::read(&setup).unwrap(), checksum).await;
+    let paths = Paths::under(&dir.path().join("profile")).unwrap();
+    let options = CoreOptions {
+        update_endpoint: Some(github.uri()),
+        ..CoreOptions::default()
+    };
+    let core = Core::open(paths, options).await.unwrap();
+
+    let update = core.check_for_update().await.unwrap().expect("an update");
+    assert_eq!(update.install, InstallKind::Setup, "found in the registry");
+    core.install_update(&update).await.unwrap();
+    core.prepare_restart(true).unwrap();
+    // The setup is read after this test has ended.
+    let _ = dir.keep();
+    core.replacement().expect("the setup").spawn().unwrap();
 }
 
 // Downloads -------------------------------------------------------------------------------

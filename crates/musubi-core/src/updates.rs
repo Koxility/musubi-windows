@@ -15,8 +15,9 @@ use crate::{Core, CoreError, Result};
 const LATEST_RELEASE: &str = "https://api.github.com/repos/Koxility/musubi-windows/releases/latest";
 const RELEASES: &str = "https://api.github.com/repos/Koxility/musubi-windows/releases";
 const RELEASE_PAGES: &str = "https://github.com/Koxility/musubi-windows/releases/tag";
-/// Where the setup notes its installation. The ID is the `AppId` in `packaging/musubi.iss`.
-const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{7B0C5C1E-6D0B-4C55-9E0B-3F6A2D1C8E47}_is1";
+/// Where the setup notes its folder, see `packaging/musubi.wxs`.
+const INSTALL_KEY: &str = r"Software\Musubi";
+const INSTALL_VALUE: &str = "InstallDir";
 /// The setup is large, so it may take longer than other requests.
 const SETUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
@@ -117,7 +118,7 @@ fn failed(message: impl Into<String>) -> CoreError {
 }
 
 fn setup_asset(release: &Release, version: Version) -> Option<Asset> {
-    let name = format!("musubi-{version}-x86_64-setup.exe");
+    let name = format!("musubi-{version}-x86_64.msi");
     let url_of = |name: &str| {
         release
             .assets
@@ -141,8 +142,8 @@ fn installed_at(exe: &Path, folder: &Path) -> bool {
 
 fn detect_install() -> InstallKind {
     let folder = CURRENT_USER
-        .open(UNINSTALL_KEY)
-        .and_then(|key| key.get_string("InstallLocation"));
+        .open(INSTALL_KEY)
+        .and_then(|key| key.get_string(INSTALL_VALUE));
     match (std::env::current_exe(), folder) {
         (Ok(exe), Ok(folder)) if installed_at(&exe, Path::new(&folder)) => InstallKind::Setup,
         _ => InstallKind::Other,
@@ -153,17 +154,24 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// The setup, run without questions. It starts Musubi again, in the tray if it was there.
+/// Installs the setup with nothing but a progress bar, then starts Musubi again, in the tray
+/// if it was there. A shell does it, because this program is replaced meanwhile. It also
+/// starts Musubi when the setup failed and left the old version in place.
 fn setup_command(setup: &Path, exe: &Path, hidden: bool) -> std::process::Command {
     use std::os::windows::process::CommandExt;
-    let mut command = std::process::Command::new(setup);
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut command = std::process::Command::new("cmd");
     command
-        .args(["/SP-", "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
-        // Raw, because the setup wants the quotes behind the equals sign.
-        .raw_arg(format!("/RELAUNCH=\"{}\"", exe.display()));
-    if hidden {
-        command.arg("/TRAY=1");
-    }
+        // The paths travel as variables, so nothing in them can be taken for a command.
+        .env("MUSUBI_SETUP", setup)
+        .env("MUSUBI_EXE", exe)
+        .args(["/d", "/s", "/c"])
+        .raw_arg(format!(
+            "\"start \"\" /wait msiexec /i \"%MUSUBI_SETUP%\" /passive /norestart \
+             & start \"\" \"%MUSUBI_EXE%\" gui{}\"",
+            if hidden { " --hidden" } else { "" }
+        ))
+        .creation_flags(CREATE_NO_WINDOW);
     command
 }
 
@@ -293,7 +301,7 @@ impl Core {
             return Err(failed("the downloaded setup does not match its checksum"));
         }
         tokio::fs::create_dir_all(&dir).await?;
-        let setup = dir.join(format!("musubi-{}-setup.exe", update.version));
+        let setup = dir.join(format!("musubi-{}.msi", update.version));
         tokio::fs::write(&setup, bytes).await?;
         *self.inner.setup.lock().unwrap_or_else(|e| e.into_inner()) = Some(setup);
         Ok(())
@@ -310,7 +318,8 @@ impl Core {
             .take()
             .filter(|setup| setup.is_file())
             .ok_or_else(|| failed("the downloaded setup is gone"))?;
-        let command = setup_command(&setup, &std::env::current_exe()?, hidden);
+        let program = std::env::current_exe()?.with_file_name("musubi.exe");
+        let command = setup_command(&setup, &program, hidden);
         *self
             .inner
             .replacement
@@ -354,32 +363,37 @@ mod tests {
         assert_eq!(detect_install(), InstallKind::Other, "a test is no install");
     }
 
+    /// Runs the real command line with stand-ins for the setup and the program.
     #[test]
-    fn the_setup_asks_nothing_and_starts_this_program_again() {
-        let args = |hidden| -> Vec<String> {
-            setup_command(
-                Path::new("setup.exe"),
-                Path::new(r"C:\my apps\m.exe"),
-                hidden,
-            )
-            .get_args()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect()
-        };
-        assert!(args(false).contains(&"/VERYSILENT".to_owned()));
-        assert!(args(false).contains(&r#"/RELAUNCH="C:\my apps\m.exe""#.to_owned()));
-        assert!(!args(false).contains(&"/TRAY=1".to_owned()));
-        assert!(args(true).contains(&"/TRAY=1".to_owned()));
+    fn the_app_comes_back_even_if_the_setup_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("my apps");
+        std::fs::create_dir(&folder).unwrap();
+        let app = folder.join("app.cmd");
+        std::fs::write(&app, "@echo %* > \"%~dp0started\"\r\n@exit\r\n").unwrap();
+        let missing = folder.join("missing.msi");
+        let mut command = setup_command(&missing, &app, true);
+        // The real one shows a message about the missing file and waits for a click.
+        let line: Vec<_> = command.get_args().map(ToOwned::to_owned).collect();
+        assert!(line.last().unwrap().to_string_lossy().contains("/passive"));
+        command.env("PATHEXT", ".CMD;.EXE");
+        std::fs::write(folder.join("msiexec.cmd"), "@exit 1\r\n").unwrap();
+        command.current_dir(&folder);
+        assert!(command.status().unwrap().success());
+        let started = folder.join("started");
+        for _ in 0..100 {
+            if started.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let args = std::fs::read_to_string(started).unwrap();
+        assert_eq!(args.trim(), "gui --hidden");
     }
 
     #[test]
-    fn the_setup_script_uses_the_same_id() {
-        let script = include_str!("../../../packaging/musubi.iss");
-        let id = UNINSTALL_KEY
-            .rsplit('\\')
-            .next()
-            .and_then(|key| key.strip_suffix("_is1"))
-            .unwrap();
-        assert!(script.contains(&format!("AppId={{{id}")));
+    fn the_setup_notes_its_folder_where_the_app_looks() {
+        let script = include_str!("../../../packaging/musubi.wxs");
+        assert!(script.contains(&format!("Key=\"{INSTALL_KEY}\" Name=\"{INSTALL_VALUE}\"")));
     }
 }

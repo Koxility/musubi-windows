@@ -9,7 +9,7 @@ use windows::core::HSTRING;
 use crate::CoreEvent;
 use crate::inner::Inner;
 
-/// The name Windows knows Musubi by. The installer registers it, see `packaging/musubi.iss`.
+/// The name Windows knows Musubi by. The installer registers it, see `packaging/musubi.wxs`.
 const APP_ID: &str = "Koxility.Musubi";
 
 #[derive(Debug, thiserror::Error)]

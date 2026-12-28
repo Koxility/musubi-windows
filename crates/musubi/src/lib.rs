@@ -69,7 +69,11 @@ enum Command {
         dry_run: bool,
     },
     /// Close a running Musubi
-    Quit,
+    Quit {
+        /// Also stop starting with the computer. For the uninstaller.
+        #[arg(long, hide = true)]
+        forget_autostart: bool,
+    },
 }
 
 fn init_logging(paths: &Paths) -> tracing_appender::non_blocking::WorkerGuard {
@@ -241,15 +245,34 @@ pub fn run_app() -> Result<()> {
     Ok(())
 }
 
+/// Waits until `musubi.exe` next to this program can be replaced. Windows locks it until the
+/// process has fully ended, a moment after it let go of its name.
+fn program_is_free() -> bool {
+    let Ok(program) = std::env::current_exe().map(|cli| cli.with_file_name("musubi.exe")) else {
+        return true;
+    };
+    (0..40).any(|_| {
+        let free = match std::fs::OpenOptions::new().write(true).open(&program) {
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+            Ok(_) => true,
+        };
+        if !free {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        free
+    })
+}
+
 /// `musubi-cli.exe`: everything that needs no window.
 pub fn run_cli() -> Result<()> {
     let command = Cli::parse().command;
     let runtime = tokio::runtime::Runtime::new()?;
-    if matches!(command, Command::Quit) {
-        anyhow::ensure!(
-            runtime.block_on(Instance::quit_running()),
-            "Musubi did not quit"
-        );
+    if let Command::Quit { forget_autostart } = command {
+        if forget_autostart {
+            musubi_core::forget_autostart();
+        }
+        let quit = runtime.block_on(Instance::quit_running());
+        anyhow::ensure!(quit && program_is_free(), "Musubi did not quit");
         return Ok(());
     }
     let paths = Paths::resolve().context("could not prepare the data directories")?;
@@ -270,7 +293,7 @@ pub fn run_cli() -> Result<()> {
                 ServiceArg::Anilist => core.logout_anilist().await,
             }?),
             Command::Sync { dry_run } => run_sync(&core, dry_run).await,
-            Command::Quit => Ok(()),
+            Command::Quit { .. } => Ok(()),
         }
     })
 }

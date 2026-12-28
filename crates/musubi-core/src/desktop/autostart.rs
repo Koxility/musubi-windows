@@ -18,6 +18,20 @@ fn failed(error: windows::core::Error) -> CoreError {
     CoreError::Io(std::io::Error::other(error.message()))
 }
 
+/// Takes Musubi out of what Windows starts at login. For the uninstaller, which has no
+/// [`Core`]; nothing to remove is fine.
+pub fn forget_autostart() {
+    let base = musubi_store::paths::AUTOSTART_KEY;
+    for key in [
+        format!(r"{base}\Run"),
+        format!(r"{base}\Explorer\StartupApproved\Run"),
+    ] {
+        if let Ok(key) = CURRENT_USER.options().write().open(key) {
+            let _ = key.remove_value(VALUE);
+        }
+    }
+}
+
 impl Core {
     fn run_key(&self) -> String {
         format!(r"{}\Run", self.inner.paths.autostart_key)

@@ -8,6 +8,7 @@ mod media;
 pub(crate) mod notify;
 mod tray;
 
+pub use autostart::forget_autostart;
 pub use instance::Instance;
 pub use tray::TrayIcon;
 

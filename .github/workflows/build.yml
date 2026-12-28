@@ -81,7 +81,7 @@ jobs:
       - name: Package
         run: |
           $version = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^version = "(.+?)"').Groups[1].Value
-          packaging/package.ps1 $version
+          packaging/package.ps1 $version -WithNext
 
       - name: Try the setup
         run: packaging/smoke-test.ps1
@@ -98,7 +98,7 @@ jobs:
         with:
           name: setup
           path: |
-            dist/*.exe
+            dist/*.msi
             dist/*.sha256
             dist/notes.md
           if-no-files-found: error

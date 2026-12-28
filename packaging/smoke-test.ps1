@@ -9,7 +9,8 @@ Set-Location (Join-Path $PSScriptRoot '..')
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 
 $out = New-Item -ItemType Directory -Force smoke
-$setup = (Resolve-Path dist/musubi-x86_64-setup.exe).Path
+$setup = (Resolve-Path dist/musubi-x86_64.msi).Path
+$next = (Resolve-Path dist/next/musubi.msi).Path
 $app = "$env:LOCALAPPDATA\Programs\Musubi"
 $bin = "$app\bin"
 
@@ -36,26 +37,34 @@ function Save-Screen([string]$name) {
     $canvas.Dispose(); $picture.Dispose()
 }
 
-function Install([string[]]$extra) {
-    $log = "$out\setup-$(Get-Date -Format HHmmss).log"
-    $run = Start-Process $setup -Wait -PassThru -ArgumentList (
-        @('/SP-', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$log`"") + $extra)
-    Assert ($run.ExitCode -eq 0) 'the setup succeeds'
+function Invoke-Msi([string]$what, [string[]]$arguments) {
+    $log = "$out\$($what -replace ' ', '-').log"
+    $run = Start-Process msiexec -Wait -PassThru -ArgumentList ($arguments + @('/qn', '/norestart', '/l*v', "`"$log`""))
+    Assert ($run.ExitCode -eq 0) "$what succeeds"
+}
+
+function Get-Installed {
+    Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\* |
+        Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq 'Musubi' }
 }
 
 function Get-Musubi { Get-Process musubi -ErrorAction SilentlyContinue }
 
 # Programs the build needs, built while its GStreamer is still on the path.
-$json = cargo test -p musubi-gui --lib --locked --no-run --message-format=json 2>$null
-$media = $json | ForEach-Object { $_ | ConvertFrom-Json } |
-    Where-Object { $_.reason -eq 'compiler-artifact' -and $_.profile.test -and $_.executable } |
-    Select-Object -Last 1 -ExpandProperty executable
+function Get-TestProgram([string[]]$target) {
+    cargo test @target --locked --no-run --message-format=json 2>$null | ForEach-Object { $_ | ConvertFrom-Json } |
+        Where-Object { $_.reason -eq 'compiler-artifact' -and $_.profile.test -and $_.executable } |
+        Select-Object -Last 1 -ExpandProperty executable
+}
+$media = Get-TestProgram '-p', 'musubi-gui', '--lib'
+$update = Get-TestProgram '-p', 'musubi-core', '--test', 'e2e'
 cargo build -p musubi --locked
 cargo build -p musubi-core --example demo_backend --locked
 Assert ($LASTEXITCODE -eq 0) 'the test programs build'
 
-Install @()
+Invoke-Msi 'installing' @('/i', "`"$setup`"")
 Assert (Test-Path "$bin\musubi.exe") 'the program is installed'
+$before = (Get-Installed).DisplayVersion
 Assert (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Musubi.lnk") 'the start menu has Musubi'
 Assert (Test-Path 'HKCU:\Software\Classes\AppUserModelId\Koxility.Musubi') 'notifications have a name'
 
@@ -84,11 +93,19 @@ try {
     Assert ($second.WaitForExit(15000)) 'a second start ends'
     Assert ((Get-Musubi).Id -eq $first) 'the first copy stays'
 
-    # An update while the app runs, as the app itself does it.
-    Install @("/RELAUNCH=`"$bin\musubi.exe`"", '/TRAY=1')
-    Assert (Wait-Until { (Get-Musubi) -and (Get-Musubi).Id -ne $first }) 'the update starts the new version'
+    # The update as the app does it, with a stand-in for GitHub: download, check, hand over.
+    # The first copy still runs, so the setup has to close it.
+    $env:MUSUBI_TEST_SETUP = $next
+    Copy-Item $update "$bin\update-test.exe"
+    $updater = Start-Process "$bin\update-test.exe" -PassThru -NoNewWindow -ArgumentList 'updates_itself', '--ignored', '--nocapture'
+    Assert ($updater.WaitForExit(120000)) 'the update is downloaded and checked'
+    Assert (Wait-Until { (Get-Musubi) -and (Get-Musubi).Id -ne $first } 180) 'the update starts the new version'
     Start-Sleep 5
     Assert ((Get-Musubi).MainWindowHandle -eq 0) 'the new version starts in the tray'
+    $versions = @(Get-Installed)
+    Assert ($versions.Count -eq 1 -and $versions[0].DisplayVersion -ne $before) 'Windows lists only the new version'
+    Assert ((Get-ChildItem "$app\lib\gstreamer-1.0").Count -gt 30) 'all plugins are there after the update'
+    Remove-Item "$bin\update-test.exe"
     Start-Process "$bin\musubi.exe"
     Assert (Wait-Until { (Get-Musubi | Where-Object MainWindowHandle -ne 0) }) 'a later start brings the window back'
     & "$bin\musubi-cli.exe" quit
@@ -118,8 +135,17 @@ try {
     $log | Set-Content "$out\musubi.log"
     Assert (-not ($log -match 'GStreamer')) 'the log has no complaint about GStreamer'
 
-    $uninstall = Start-Process "$app\unins000.exe" -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES'
-    Assert ($uninstall.ExitCode -eq 0) 'uninstalling succeeds'
+    # Uninstalling closes the app as well and leaves nothing behind but the user's own files.
+    $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+    Set-ItemProperty $run Musubi "`"$bin\musubi.exe`" gui --hidden"
+    Start-Process "$bin\musubi.exe"
+    Assert (Wait-Until { Get-Musubi }) 'the app runs once more'
+    Start-Sleep 5
+    Invoke-Msi 'uninstalling' @('/x', "`"$next`"")
+    Assert (-not (Get-Musubi)) 'uninstalling closed the app'
+    Assert (-not (Get-ItemProperty $run).PSObject.Properties['Musubi']) 'the autostart entry is gone'
+    Assert (-not (Test-Path 'HKCU:\Software\Musubi')) 'the registry is clean'
+    Assert (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Musubi.lnk")) 'the start menu entry is gone'
     Assert (Wait-Until { -not (Test-Path "$bin\musubi.exe") }) 'the program is gone'
     Assert (Test-Path "$env:APPDATA\musubi\config\config.toml") 'the settings stay'
 }

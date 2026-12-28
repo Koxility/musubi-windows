@@ -28,7 +28,7 @@ jobs:
           path: dist
 
       - name: Check that the tag names this version
-        run: test -f "dist/musubi-${GITHUB_REF_NAME#v}-x86_64-setup.exe"
+        run: test -f "dist/musubi-${GITHUB_REF_NAME#v}-x86_64.msi"
 
       - name: Publish release
         uses: softprops/action-gh-release@v3
@@ -36,5 +36,5 @@ jobs:
           name: Musubi ${{ github.ref_name }}
           body_path: dist/notes.md
           files: |
-            dist/*.exe
+            dist/*.msi
             dist/*.sha256

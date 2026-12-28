@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The setup of Musubi, for WiX 3.14. packaging/package.ps1 lists the files and builds it. -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <!-- Windows recognises earlier versions by the UpgradeCode. Never change it. -->
+  <Product Id="*" UpgradeCode="7B0C5C1E-6D0B-4C55-9E0B-3F6A2D1C8E47" Name="Musubi" Version="$(var.Version)"
+           Manufacturer="Koxility" Language="1033" Codepage="1252">
+    <!-- For the current user, so no administrator is needed, neither now nor for updates. -->
+    <Package InstallerVersion="500" InstallScope="perUser" Platform="x64" Compressed="yes"
+             Description="Musubi $(var.Version)" Comments="https://github.com/Koxility/musubi-windows" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <!-- The same version may be installed again, to repair a broken copy. -->
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of Musubi is already installed." />
+    <!-- Always takes the new files. Otherwise a library with a lower version than the
+         installed one is skipped, and then removed together with the old version. -->
+    <Property Id="REINSTALLMODE" Value="amus" />
+
+    <Icon Id="Musubi.ico" SourceFile="packaging\musubi.ico" />
+    <Property Id="ARPPRODUCTICON" Value="Musubi.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/Koxility/musubi-windows" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/Koxility/musubi-windows/issues" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <!-- Where an earlier version sits, so this one goes to the same place. -->
+    <Property Id="INSTALLEDAT">
+      <RegistrySearch Id="InstalledAt" Root="HKCU" Key="Software\Musubi" Name="InstallDir" Type="raw" />
+    </Property>
+    <SetProperty Id="INSTALLFOLDER" Value="[INSTALLEDAT]" After="AppSearch" Sequence="first">INSTALLEDAT</SetProperty>
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="ProgramsFolder" Name="Programs">
+          <Directory Id="INSTALLFOLDER" Name="Musubi" />
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder" />
+    </Directory>
+
+    <Component Id="Integration" Directory="INSTALLFOLDER" Guid="0B6B1F5E-9C1C-4B0C-8A53-5E1F7B9D2A64" Win64="yes">
+      <!-- musubi-core looks here to tell how a copy was installed. -->
+      <RegistryValue Root="HKCU" Key="Software\Musubi" Name="InstallDir" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+      <!-- The name and picture on notifications. The key is APP_ID in musubi-core. -->
+      <RegistryKey Root="HKCU" Key="Software\Classes\AppUserModelId\Koxility.Musubi" ForceDeleteOnUninstall="yes">
+        <RegistryValue Name="DisplayName" Type="string" Value="Musubi" />
+        <RegistryValue Name="IconUri" Type="string" Value="[INSTALLFOLDER]musubi.png" />
+      </RegistryKey>
+      <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="Musubi" Target="[INSTALLFOLDER]bin\musubi.exe"
+                WorkingDirectory="INSTALLFOLDER" Icon="Musubi.ico" />
+    </Component>
+
+    <Feature Id="Main" Title="Musubi" Level="1" AllowAdvertise="no">
+      <ComponentGroupRef Id="Files" />
+      <ComponentRef Id="Integration" />
+    </Feature>
+
+    <!-- Closes a running Musubi before Windows looks for files in use. Uninstalling also takes
+         it out of the programs that start with the computer; an update does not. -->
+    <CustomAction Id="QuitMusubi" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="immediate" Return="ignore" />
+    <CustomAction Id="QuitForSetup" Property="WixQuietExec64CmdLine"
+                  Value="&quot;[INSTALLEDAT]bin\musubi-cli.exe&quot; quit" />
+    <CustomAction Id="QuitForUninstall" Property="WixQuietExec64CmdLine"
+                  Value="&quot;[INSTALLEDAT]bin\musubi-cli.exe&quot; quit --forget-autostart" />
+    <InstallExecuteSequence>
+      <Custom Action="QuitForSetup" After="CostFinalize">INSTALLEDAT AND NOT UPGRADINGPRODUCTCODE AND NOT (REMOVE="ALL")</Custom>
+      <Custom Action="QuitForUninstall" After="QuitForSetup">INSTALLEDAT AND NOT UPGRADINGPRODUCTCODE AND REMOVE="ALL"</Custom>
+      <Custom Action="QuitMusubi" After="QuitForUninstall">INSTALLEDAT AND NOT UPGRADINGPRODUCTCODE</Custom>
+    </InstallExecuteSequence>
+
+    <!-- The pages: licence, folder, and at the end a box to start Musubi. -->
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Start Musubi" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <CustomAction Id="LaunchTarget" Property="WixShellExecTarget" Value="[INSTALLFOLDER]bin\musubi.exe" />
+    <CustomAction Id="Launch" BinaryKey="WixCA" DllEntry="WixShellExec" Impersonate="yes" Return="ignore" />
+    <UI>
+      <UIRef Id="WixUI_InstallDir" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchTarget" Order="1">WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed</Publish>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="Launch" Order="2">WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed</Publish>
+    </UI>
+    <WixVariable Id="WixUILicenseRtf" Value="dist\license.rtf" />
+    <WixVariable Id="WixUIBannerBmp" Value="packaging\banner.bmp" />
+    <WixVariable Id="WixUIDialogBmp" Value="packaging\dialog.bmp" />
+  </Product>
+</Wix>

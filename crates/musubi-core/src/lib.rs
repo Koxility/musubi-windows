@@ -24,7 +24,7 @@ mod updates;
 
 pub use arrivals::Arrival;
 pub use auth::QuickConnect;
-pub use desktop::{Instance, TrayIcon};
+pub use desktop::{Instance, TrayIcon, forget_autostart};
 pub use downloads::{DownloadStorage, RESERVE_BYTES};
 pub use error::{CoreError, Result, Service};
 pub use events::{CoreEvent, PlaybackState};

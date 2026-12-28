@@ -4,6 +4,9 @@ use std::path::{Path, PathBuf};
 
 use directories::{ProjectDirs, UserDirs};
 
+/// The registry key below `HKEY_CURRENT_USER` that holds what Windows starts at login.
+pub const AUTOSTART_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion";
+
 #[derive(Debug, Clone)]
 pub struct Paths {
     pub config_dir: PathBuf,
@@ -12,7 +15,7 @@ pub struct Paths {
     pub state_dir: PathBuf,
     /// Default folder for offline downloads. Created only when the first download starts.
     pub downloads_dir: PathBuf,
-    /// The registry key below `HKEY_CURRENT_USER` that holds what Windows starts at login.
+    /// Like [`AUTOSTART_KEY`].
     pub autostart_key: String,
 }
 
@@ -32,7 +35,7 @@ impl Paths {
             data_dir: dirs.data_dir().to_path_buf(),
             cache_dir: dirs.cache_dir().to_path_buf(),
             state_dir: dirs.data_local_dir().with_file_name("logs"),
-            autostart_key: r"Software\Microsoft\Windows\CurrentVersion".to_owned(),
+            autostart_key: AUTOSTART_KEY.to_owned(),
             downloads_dir: videos
                 .unwrap_or_else(|| dirs.data_dir().join("downloads"))
                 .join("Musubi"),
