@@ -9,6 +9,7 @@ permissions:
 
 env:
   GSTREAMER_VERSION: 1.28.8
+  GSTREAMER_SHA256: E4C41EE6EE9C6C32A45D198463EC08D79BAC3BD5FA58ADC93D13FE4A08ABC9D9
   GSTREAMER_1_0_ROOT_MSVC_X86_64: C:\gstreamer\1.0\msvc_x86_64
   PKG_CONFIG_PATH: C:\gstreamer\1.0\msvc_x86_64\lib\pkgconfig
   CARGO_TERM_COLOR: always
@@ -39,7 +40,7 @@ jobs:
           curl.exe -fsSL --retry 5 --retry-all-errors -o $name $url
           if ($LASTEXITCODE) { throw "could not download $url" }
           $hash = (Get-FileHash $name -Algorithm SHA256).Hash
-          Write-Host "SHA-256: $hash"
+          if ($hash -ne $env:GSTREAMER_SHA256) { throw "unexpected checksum $hash" }
           $setup = Start-Process ".\$name" -Wait -PassThru -ArgumentList `
             '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/TYPE=devel', "/DIR=$env:GSTREAMER_1_0_ROOT_MSVC_X86_64"
           if ($setup.ExitCode) { throw "the GStreamer setup failed with $($setup.ExitCode)" }
