@@ -110,6 +110,11 @@ pub fn part_path(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
+/// Longest title folder and longest file name. A whole path may have 259 characters, and the
+/// downloads folder, the season folder and `.part` need room as well.
+const NAME_LENGTH: usize = 60;
+const FILE_LENGTH: usize = 110;
+
 /// Where a download is saved, relative to the downloads folder: a folder per title, one per
 /// season, and a file name that sorts episodes in order, e.g.
 /// `Frieren/Season 01/Frieren - S01E03 - The Name.mkv`. A movie sits in its own folder.
@@ -134,13 +139,33 @@ pub fn download_file(
             }
             PathBuf::from(&title)
                 .join(format!("Season {season:02}"))
-                .join(format!("{}.{extension}", cut(&file, 180)))
+                .join(format!("{}.{extension}", cut(&file, FILE_LENGTH)))
         }
-        _ => PathBuf::from(&title).join(format!("{}.{extension}", cut(&title, 180))),
+        _ => PathBuf::from(&title).join(format!("{}.{extension}", cut(&title, FILE_LENGTH))),
     }
 }
 
-/// A name safe to use as one path component on Linux and on the usual removable drives.
+/// Names Windows keeps for devices, whatever extension follows.
+fn is_reserved(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim_end();
+    let port = |prefix: &str| {
+        stem.get(..3)
+            .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+            && stem.get(3..).is_some_and(|rest| {
+                matches!(
+                    rest,
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+            })
+    };
+    ["con", "prn", "aux", "nul"]
+        .iter()
+        .any(|device| stem.eq_ignore_ascii_case(device))
+        || port("com")
+        || port("lpt")
+}
+
+/// A name safe to use as one path component on Windows.
 fn safe_name(value: &str, fallback: &str) -> String {
     let cleaned: String = value
         .chars()
@@ -151,28 +176,56 @@ fn safe_name(value: &str, fallback: &str) -> String {
         })
         .collect();
     let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-    // A leading dot would hide the folder; trailing dots trip up FAT and exFAT drives.
-    let trimmed = collapsed.trim_matches('.').trim();
+    // Windows drops dots and spaces at the end of a name.
+    let trimmed = cut(collapsed.trim_matches(['.', ' ']), NAME_LENGTH);
     if trimmed.is_empty() {
         fallback.to_owned()
+    } else if is_reserved(&trimmed) {
+        format!("{trimmed}_")
     } else {
-        cut(trimmed, 120)
+        trimmed
     }
 }
 
-/// At most `max` bytes, cut at a character boundary, so a name stays within the 255 bytes
-/// a file name may have even with Japanese titles.
+/// At most `max` UTF-16 units, which is how Windows measures, cut at a character boundary.
 fn cut(value: &str, max: usize) -> String {
-    let mut end = value.len().min(max);
-    while !value.is_char_boundary(end) {
-        end -= 1;
-    }
-    value[..end].trim().to_owned()
+    let mut length = 0;
+    let kept: String = value
+        .chars()
+        .take_while(|c| {
+            length += c.len_utf16();
+            length <= max
+        })
+        .collect();
+    kept.trim_end_matches(['.', ' ']).to_owned()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_windows_keeps_for_itself_are_changed() {
+        for name in ["CON", "nul", "Aux.", "com1", "LPT³", "con.air"] {
+            let folder = download_file(name, None, None, name, "mkv");
+            let folder = folder.parent().unwrap().to_string_lossy().into_owned();
+            assert!(folder.ends_with('_'), "{folder}");
+        }
+        for name in ["Conan", "Common", "COM", "COM10", "Null Island", "Ōkami"] {
+            let folder = download_file(name, None, None, name, "mkv");
+            assert_eq!(folder.parent(), Some(Path::new(name)));
+        }
+    }
+
+    #[test]
+    fn a_cut_name_does_not_end_in_a_dot() {
+        let title = format!("{}... and more", "a".repeat(NAME_LENGTH - 2));
+        let folder = download_file(&title, None, None, &title, "mkv");
+        assert_eq!(
+            folder.parent(),
+            Some(Path::new(&"a".repeat(NAME_LENGTH - 2)))
+        );
+    }
 
     #[test]
     fn episodes_get_a_folder_per_title_and_season() {

@@ -1,5 +1,5 @@
-//! The Musubi logo. There is one source, `packaging/musubi.svg`, which the launcher entry
-//! installs as well; the setup and the window icon draw it.
+//! The Musubi logo. There is one source, `packaging/musubi.svg`, from which the build
+//! also makes the icon of the program; the setup and the window icon draw it.
 
 use std::sync::LazyLock;
 
@@ -74,11 +74,14 @@ fn rasterize(size: u32) -> Option<Vec<u8>> {
     )
 }
 
+/// Edge of the tray icon in pixels. Windows makes it smaller where it has to.
+const TRAY_SIZE: u32 = 32;
+
 /// The same picture for the tray.
 pub fn tray_icon() -> Option<TrayIcon> {
     Some(TrayIcon {
-        size: ICON_SIZE,
-        rgba: rasterize(ICON_SIZE)?,
+        size: TRAY_SIZE,
+        rgba: rasterize(TRAY_SIZE)?,
     })
 }
 

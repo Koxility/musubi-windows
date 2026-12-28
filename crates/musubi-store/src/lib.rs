@@ -1,4 +1,4 @@
-//! Konfiguration, Secrets und lokale Datenbank.
+//! Configuration, secrets and the local database.
 
 pub mod config;
 pub mod db;
@@ -13,11 +13,10 @@ pub use paths::Paths;
 pub use secrets::{SecretError, SecretKey, SecretStore, open_secret_store};
 
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-/// Schreibt eine Datei atomar (Temp-Datei + rename) mit den angegebenen Rechten.
-pub(crate) fn atomic_write(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
+/// Writes a file atomically: a temporary file that is then renamed.
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let dir = path
         .parent()
         .ok_or_else(|| std::io::Error::other("path has no parent directory"))?;
@@ -31,7 +30,6 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8], mode: u32) -> std::io::Res
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .mode(mode)
             .open(&tmp)?;
         file.write_all(bytes)?;
         file.sync_all()?;

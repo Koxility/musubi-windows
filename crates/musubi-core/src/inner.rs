@@ -55,7 +55,7 @@ pub(crate) struct Inner {
     pub watch_wake: Notify,
     /// Set while this core runs `match_all`, so a second run does not overlap it.
     pub matching: std::sync::atomic::AtomicBool,
-    /// Der Player der GUI. Fehlt er, etwa ohne GStreamer, gibt es keine Wiedergabe.
+    /// The player of the GUI. Without one, for example without GStreamer, nothing plays.
     pub player: Option<Arc<dyn PlayerBackend>>,
     pub active: Mutex<Option<ActivePlayback>>,
     pub generation: Mutex<u64>,
@@ -65,10 +65,11 @@ pub(crate) struct Inner {
     pub skip_times_endpoint: Option<String>,
     /// Answers of TheIntroDB, kept until the app closes.
     pub skip_times: Mutex<HashMap<crate::skip_times::SkipQuery, Vec<Segment>>>,
-    /// The tray icon, while there is one, and whether a panel shows it.
-    pub tray: tokio::sync::Mutex<Option<ksni::Handle<crate::desktop::Tray>>>,
+    /// Whether there is a tray icon.
     pub tray_shown: std::sync::atomic::AtomicBool,
-    /// The new version that takes over once this one has ended.
+    /// The downloaded setup of a newer version.
+    pub setup: std::sync::Mutex<Option<std::path::PathBuf>>,
+    /// That setup, ready to run once this app has ended.
     pub replacement: std::sync::Mutex<Option<std::process::Command>>,
     pub http: reqwest::Client,
 }
@@ -84,8 +85,7 @@ pub struct Core {
 pub struct CoreOptions {
     pub anilist_endpoint: Option<String>,
     pub player: Option<Arc<dyn PlayerBackend>>,
-    /// Stands in for GitHub in the update check: serves `/releases/latest` and
-    /// `/aur/<package>/PKGBUILD`.
+    /// Stands in for GitHub in the update check: serves `/releases/latest`.
     pub update_endpoint: Option<String>,
     /// Stands in for TheIntroDB: serves `/media`.
     pub skip_times_endpoint: Option<String>,
@@ -165,8 +165,8 @@ impl Inner {
     pub fn player_backend(&self) -> Result<Arc<dyn PlayerBackend>> {
         self.player.clone().ok_or_else(|| {
             PlayerError::Unavailable(
-                "Video playback is not available: install GStreamer with gst-plugins-base, \
-                 gst-plugins-good, gst-plugins-bad and gst-libav"
+                "Video playback is not available: files of Musubi are missing. Install it \
+                 again with the setup from the release page"
                     .to_owned(),
             )
             .into()
@@ -174,15 +174,10 @@ impl Inner {
     }
 
     pub fn identity(device_id: &str) -> musubi_jellyfin::Identity {
-        let device = std::env::var("HOSTNAME")
+        let device = std::env::var("COMPUTERNAME")
             .ok()
-            .or_else(|| {
-                std::fs::read_to_string("/etc/hostname")
-                    .ok()
-                    .map(|h| h.trim().to_owned())
-            })
-            .filter(|h| !h.is_empty())
-            .unwrap_or_else(|| "Linux".to_owned());
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| "Windows".to_owned());
         musubi_jellyfin::Identity {
             client: "Musubi".to_owned(),
             device,
@@ -275,8 +270,8 @@ impl Core {
             install_kind: options.install_kind,
             skip_times_endpoint: options.skip_times_endpoint,
             skip_times: Mutex::new(HashMap::new()),
-            tray: tokio::sync::Mutex::new(None),
             tray_shown: std::sync::atomic::AtomicBool::new(false),
+            setup: std::sync::Mutex::default(),
             replacement: std::sync::Mutex::default(),
             http,
         });

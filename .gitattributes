@@ -1,2 +1,8 @@
 # Lets `git archive` and the source tarballs on GitHub record their commit for the build.
 crates/musubi-gui/commit.txt export-subst
+*.mkv binary
+*.mp4 binary
+*.ico binary
+*.rs text eol=lf
+*.md text eol=lf
+*.svg text eol=lf

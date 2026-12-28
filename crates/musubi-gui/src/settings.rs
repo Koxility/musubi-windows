@@ -388,7 +388,7 @@ fn save(app: &mut App) -> Task<Message> {
     motion::set_reduced(app.config.ui.reduce_motion);
     let mut tasks = Vec::new();
     if app.config.ui.keep_running != before.ui.keep_running {
-        tasks.push(window::update_tray(app));
+        window::update_tray(app);
     }
     // Another library means other titles.
     if app.config.ui.banner != before.ui.banner {
@@ -751,7 +751,7 @@ fn background(s: &State) -> Element<'_, Msg> {
                 "Keep running when I close the window",
                 Some(
                     "New episodes are announced and downloads go on. The tray icon brings the \
-                 window back; without a tray, closing the window ends Musubi.",
+                 window back.",
                 ),
                 s.keep_running,
                 |v| Msg::Edit(Edit::KeepRunning(v)),

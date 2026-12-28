@@ -133,7 +133,7 @@ impl Core {
                 match core.new_arrivals().await {
                     Ok(arrivals) => {
                         for arrival in arrivals {
-                            notify::announce(&core.inner, &arrival.series, &arrival.text()).await;
+                            notify::announce(&core.inner, &arrival.series, &arrival.text());
                         }
                     }
                     // The server may just be off; the next round asks again.

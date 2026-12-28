@@ -189,11 +189,11 @@ impl Default for PlayerConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SecretBackend {
-    /// `credentials.toml` mit Dateirechten 0600.
+    /// `credentials.toml` in the user's profile.
     #[default]
     File,
-    /// Secret-Service-API (KWallet, GNOME Keyring).
-    SecretService,
+    /// The Windows Credential Manager.
+    CredentialManager,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -318,7 +318,7 @@ impl Config {
 
     pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
         let text = toml::to_string_pretty(self)?;
-        atomic_write(path, text.as_bytes(), 0o600)?;
+        atomic_write(path, text.as_bytes())?;
         Ok(())
     }
 }
@@ -409,7 +409,7 @@ mod tests {
         let path = dir.path().join("config.toml");
         let mut config = Config::default();
         config.jellyfin.url = Some("https://example.org".into());
-        config.secrets.backend = SecretBackend::SecretService;
+        config.secrets.backend = SecretBackend::CredentialManager;
         config.ui.library = ViewConfig {
             mode: ViewMode::List,
             size: ViewSize::Large,

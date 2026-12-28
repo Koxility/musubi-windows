@@ -29,5 +29,6 @@ resvg.workspace = true
 rfd.workspace = true
 
 [dev-dependencies]
+wiremock.workspace = true
 tempfile.workspace = true
 usvg.workspace = true

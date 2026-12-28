@@ -40,8 +40,7 @@ pub use video::{VideoLink, embedded_player};
 
 /// Runs the app until the user quits. With `hidden` it starts in the tray, without a window.
 pub fn run(core: Core, video: Option<VideoLink>, hidden: bool) -> anyhow::Result<()> {
-    // A daemon goes on without a window. Hiding the window instead is not an option,
-    // because Wayland does not know hidden windows.
+    // A daemon goes on without a window.
     let mut app = iced::daemon(
         move || App::boot(core.clone(), video.clone(), hidden),
         App::update,

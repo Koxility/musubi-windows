@@ -1,21 +1,24 @@
-//! Looks for a newer release on GitHub and installs it the way this copy was installed.
+//! Looks for a newer release on GitHub and installs it.
 //!
-//! A copy that `install.sh` put into a folder the user owns is replaced from the release
-//! archive. A copy that pacman owns is rebuilt in a terminal from a clone of the release
-//! tag with its root PKGBUILD, because installing needs the user's password. Anything else is pointed at the release page.
+//! A copy that the setup installed is replaced by the setup of the new release, which runs
+//! once the app has ended: Windows does not let anyone replace a running program. Any other
+//! copy is pointed at the release page.
 
-use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::path::Path;
 
 use serde::Deserialize;
-use tokio::process::Command;
+use sha2::{Digest, Sha256};
+use windows_registry::CURRENT_USER;
 
 use crate::{Core, CoreError, Result};
 
-const LATEST_RELEASE: &str = "https://api.github.com/repos/Koxility/musubi/releases/latest";
-const RELEASES: &str = "https://api.github.com/repos/Koxility/musubi/releases";
-const REPOSITORY: &str = "https://github.com/Koxility/musubi.git";
-const RELEASE_PAGES: &str = "https://github.com/Koxility/musubi/releases/tag";
+const LATEST_RELEASE: &str = "https://api.github.com/repos/Koxility/musubi-windows/releases/latest";
+const RELEASES: &str = "https://api.github.com/repos/Koxility/musubi-windows/releases";
+const RELEASE_PAGES: &str = "https://github.com/Koxility/musubi-windows/releases/tag";
+/// Where the setup notes its installation. The ID is the `AppId` in `packaging/musubi.iss`.
+const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{7B0C5C1E-6D0B-4C55-9E0B-3F6A2D1C8E47}_is1";
+/// The setup is large, so it may take longer than other requests.
+const SETUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
 /// A release version such as `0.5.0`. Ordered, so a newer one compares greater.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -62,10 +65,8 @@ pub struct ReleaseNotes {
 /// How the running copy got onto this machine, which decides how it is updated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstallKind {
-    /// Owned by this pacman package: `musubi`, or `musubi-bin` from the old AUR packaging.
-    Pacman { package: String },
-    /// Put below this prefix by `install.sh`, in a place the user may write to.
-    Script { prefix: PathBuf },
+    /// Installed by the setup.
+    Setup,
     /// Built with cargo, run from a checkout, or otherwise unknown.
     Other,
 }
@@ -77,7 +78,7 @@ pub struct Update {
     /// The release's page on GitHub.
     pub page: String,
     pub install: InstallKind,
-    archive: Option<Asset>,
+    setup: Option<Asset>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,15 +90,10 @@ struct Asset {
 /// What pressing "Update" led to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateOutcome {
-    /// The new version is in place; it runs after a restart.
-    Installed,
-    /// A terminal opened and builds the package there.
-    Started,
-    /// Nothing was changed. The user updates by hand, with `command` if there is one.
-    Manual {
-        command: Option<String>,
-        page: String,
-    },
+    /// The setup is downloaded and checked. It runs after [`Core::prepare_restart`].
+    Ready,
+    /// Nothing was changed. The user updates by hand, from this page.
+    Manual { page: String },
 }
 
 #[derive(Deserialize)]
@@ -120,16 +116,8 @@ fn failed(message: impl Into<String>) -> CoreError {
     CoreError::Update(message.into())
 }
 
-/// The prefix of an `install.sh` installation, if the binary sits at `<prefix>/bin/musubi`.
-fn script_prefix(exe: &Path) -> Option<&Path> {
-    let bin = exe.parent()?;
-    (exe.file_name()? == "musubi" && bin.file_name()? == "bin")
-        .then(|| bin.parent())
-        .flatten()
-}
-
-fn archive_asset(release: &Release, version: Version) -> Option<Asset> {
-    let name = format!("musubi-{version}-x86_64-linux.tar.gz");
+fn setup_asset(release: &Release, version: Version) -> Option<Asset> {
+    let name = format!("musubi-{version}-x86_64-setup.exe");
     let url_of = |name: &str| {
         release
             .assets
@@ -143,157 +131,40 @@ fn archive_asset(release: &Release, version: Version) -> Option<Asset> {
     })
 }
 
-/// The shell commands that clone the release tag into `build_dir` and build and install
-/// the package from its PKGBUILD.
-fn makepkg_command(version: Version, build_dir: &Path) -> String {
-    let dir = build_dir.display().to_string().replace('\'', r"'\''");
-    format!(
-        "rm -rf '{dir}' && git clone --depth 1 --branch v{version} {REPOSITORY} '{dir}' \
-         && cd '{dir}' && makepkg -si"
-    )
-}
-
-/// Runs in the terminal for a pacman-owned copy. It keeps the window open at the end, so
-/// the result can be read whichever terminal it is.
-fn pacman_script(package: &str, version: Version, build_dir: &Path) -> String {
-    format!(
-        r#"#!/bin/sh
-# Written by Musubi: rebuilds the {package} package from the release tag's PKGBUILD.
-finish() {{
-    status=$?
-    echo
-    if [ "$status" -eq 0 ]; then
-        echo "Musubi {version} is installed. Restart Musubi to use it."
-    else
-        echo "The update did not finish. Nothing was changed if no package was installed."
-    fi
-    printf 'Press Enter to close this window. '
-    read -r _ || true
-}}
-trap finish EXIT
-set -eu
-echo "Updating {package} to {version} with makepkg."
-{command}
-"#,
-        command = makepkg_command(version, build_dir),
-    )
-}
-
-/// The command line that runs `script` in a terminal window, for the first terminal that
-/// `installed` knows. `preferred` is the user's `$TERMINAL`.
-fn terminal_command(
-    preferred: Option<&str>,
-    installed: impl Fn(&str) -> bool,
-    script: &Path,
-) -> Option<(String, Vec<String>)> {
-    // How each terminal takes a command to run: the arguments before `sh <script>`.
-    const KNOWN: [(&str, &[&str]); 12] = [
-        ("xdg-terminal-exec", &[]),
-        ("kitty", &[]),
-        ("foot", &[]),
-        ("alacritty", &["-e"]),
-        ("ghostty", &["-e"]),
-        ("wezterm", &["start", "--"]),
-        ("konsole", &["-e"]),
-        ("gnome-terminal", &["--"]),
-        ("ptyxis", &["--"]),
-        ("kgx", &["-e"]),
-        ("xfce4-terminal", &["-x"]),
-        ("xterm", &["-e"]),
-    ];
-    let preferred = preferred
-        .map(str::trim)
-        .filter(|name| !name.is_empty() && installed(name))
-        .map(|name| {
-            let lead = KNOWN
-                .iter()
-                .find(|(known, _)| Path::new(name).file_name().is_some_and(|f| f == *known))
-                .map_or(&["-e"][..], |(_, lead)| *lead);
-            (name, lead)
-        });
-    let (program, lead) = preferred.or_else(|| {
-        KNOWN
-            .iter()
-            .find(|(name, _)| installed(name))
-            .map(|(name, lead)| (*name, *lead))
-    })?;
-    let mut args: Vec<String> = lead.iter().map(|arg| (*arg).to_owned()).collect();
-    args.push("sh".to_owned());
-    args.push(script.display().to_string());
-    Some((program.to_owned(), args))
-}
-
-/// Whether `program` can be started: a path to a file, or a name found on `PATH`.
-fn on_path(program: &str) -> bool {
-    if program.contains('/') {
-        return Path::new(program).is_file();
-    }
-    std::env::var_os("PATH")
-        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
-}
-
-/// The pacman package that owns `exe`, if pacman is there and knows the file.
-async fn pacman_owner(exe: &Path) -> Option<String> {
-    let output = Command::new("pacman")
-        .arg("-Qqo")
-        .arg(exe)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .await
-        .ok()
-        .filter(|output| output.status.success())?;
-    let package = String::from_utf8(output.stdout).ok()?;
-    let package = package.lines().next()?.trim();
-    (!package.is_empty()).then(|| package.to_owned())
-}
-
-/// Whether the current user may replace files below `prefix/bin`.
-async fn writable(dir: &Path) -> bool {
-    let probe = dir.join(format!(".musubi-{}", uuid::Uuid::new_v4().simple()));
-    match tokio::fs::write(&probe, b"").await {
-        Ok(()) => {
-            let _ = tokio::fs::remove_file(&probe).await;
-            true
-        }
-        Err(_) => false,
+/// Whether `exe` sits below the folder the setup installed into.
+fn installed_at(exe: &Path, folder: &Path) -> bool {
+    match (exe.canonicalize(), folder.canonicalize()) {
+        (Ok(exe), Ok(folder)) => exe.starts_with(folder),
+        _ => false,
     }
 }
 
-async fn detect_install() -> InstallKind {
-    let Ok(exe) = std::env::current_exe().and_then(|exe| exe.canonicalize()) else {
-        return InstallKind::Other;
-    };
-    if let Some(package) = pacman_owner(&exe).await {
-        return InstallKind::Pacman { package };
-    }
-    match script_prefix(&exe) {
-        // The launcher entry is what tells an install.sh prefix from, say, ~/.cargo.
-        Some(prefix)
-            if prefix.join("share/applications/musubi.desktop").is_file()
-                && writable(&prefix.join("bin")).await =>
-        {
-            InstallKind::Script {
-                prefix: prefix.to_path_buf(),
-            }
-        }
+fn detect_install() -> InstallKind {
+    let folder = CURRENT_USER
+        .open(UNINSTALL_KEY)
+        .and_then(|key| key.get_string("InstallLocation"));
+    match (std::env::current_exe(), folder) {
+        (Ok(exe), Ok(folder)) if installed_at(&exe, Path::new(&folder)) => InstallKind::Setup,
         _ => InstallKind::Other,
     }
 }
 
-/// Runs a helper program and turns a failure into an error that names it.
-async fn run(command: &mut Command, what: &str) -> Result<String> {
-    let output = command.stdin(Stdio::null()).output().await?;
-    if output.status.success() {
-        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The setup, run without questions. It starts Musubi again, in the tray if it was there.
+fn setup_command(setup: &Path, exe: &Path, hidden: bool) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    let mut command = std::process::Command::new(setup);
+    command
+        .args(["/SP-", "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
+        // Raw, because the setup wants the quotes behind the equals sign.
+        .raw_arg(format!("/RELAUNCH=\"{}\"", exe.display()));
+    if hidden {
+        command.arg("/TRAY=1");
     }
-    let detail = String::from_utf8_lossy(&output.stderr);
-    let detail = detail.lines().last().unwrap_or_default().trim();
-    Err(failed(if detail.is_empty() {
-        format!("{what} failed")
-    } else {
-        format!("{what} failed: {detail}")
-    }))
+    command
 }
 
 impl Core {
@@ -304,10 +175,10 @@ impl Core {
         }
     }
 
-    async fn install_kind(&self) -> InstallKind {
+    fn install_kind(&self) -> InstallKind {
         match &self.inner.install_kind {
             Some(kind) => kind.clone(),
-            None => detect_install().await,
+            None => detect_install(),
         }
     }
 
@@ -352,9 +223,7 @@ impl Core {
         Ok(notes)
     }
 
-    /// Asks GitHub for the latest release. `Some` if it is newer than this build. The
-    /// release tag carries a PKGBUILD of the same version, so a pacman-owned copy can
-    /// always be rebuilt from it.
+    /// Asks GitHub for the latest release. `Some` if it is newer than this build.
     pub async fn check_for_update(&self) -> Result<Option<Update>> {
         let release: Release = self
             .inner
@@ -371,7 +240,7 @@ impl Core {
         else {
             return Ok(None);
         };
-        let install = self.install_kind().await;
+        let install = self.install_kind();
         Ok(Some(Update {
             version: latest,
             page: if release.html_url.is_empty() {
@@ -379,112 +248,80 @@ impl Core {
             } else {
                 release.html_url.clone()
             },
-            archive: archive_asset(&release, latest),
+            setup: setup_asset(&release, latest),
             install,
         }))
     }
 
-    /// Installs `update` the way this copy was installed, see [`UpdateOutcome`].
+    /// Gets `update` ready the way this copy was installed, see [`UpdateOutcome`].
     pub async fn install_update(&self, update: &Update) -> Result<UpdateOutcome> {
         match &update.install {
-            InstallKind::Script { prefix } => {
-                self.install_archive(update, prefix).await?;
-                Ok(UpdateOutcome::Installed)
+            InstallKind::Setup => {
+                self.fetch_setup(update).await?;
+                Ok(UpdateOutcome::Ready)
             }
-            InstallKind::Pacman { package } => self.start_makepkg(update, package).await,
             InstallKind::Other => Ok(UpdateOutcome::Manual {
-                command: None,
                 page: update.page.clone(),
             }),
         }
     }
 
-    /// An empty directory for the files of one update.
-    async fn update_dir(&self) -> Result<PathBuf> {
+    /// Downloads the setup and keeps it only if it matches its published checksum.
+    async fn fetch_setup(&self, update: &Update) -> Result<()> {
+        let asset = update
+            .setup
+            .as_ref()
+            .ok_or_else(|| failed("the release has no setup for Windows"))?;
         let dir = self.inner.paths.cache_dir.join("update");
         match tokio::fs::remove_dir_all(&dir).await {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
             _ => {}
         }
-        tokio::fs::create_dir_all(&dir).await?;
-        Ok(dir)
-    }
-
-    /// Downloads the release archive, checks it against its published checksum, and lets
-    /// the `install.sh` inside replace the installation below `prefix`.
-    async fn install_archive(&self, update: &Update, prefix: &Path) -> Result<()> {
-        let asset = update
-            .archive
-            .as_ref()
-            .ok_or_else(|| failed("the release has no archive for this system"))?;
-        let dir = self.update_dir().await?;
-        let archive = dir.join("musubi.tar.gz");
-        let http = &self.inner.http;
-        let bytes = http.get(&asset.url).send().await?.error_for_status()?;
-        tokio::fs::write(&archive, bytes.bytes().await?).await?;
-
         let published = self.download_text(&asset.checksum_url).await?;
         let expected = published.split_whitespace().next().unwrap_or_default();
-        let computed = run(Command::new("sha256sum").arg(&archive), "sha256sum").await?;
-        let computed = computed.split_whitespace().next().unwrap_or_default();
-        if expected.is_empty() || !expected.eq_ignore_ascii_case(computed) {
-            let _ = tokio::fs::remove_dir_all(&dir).await;
-            return Err(failed("the downloaded archive does not match its checksum"));
+        let bytes = self
+            .inner
+            .http
+            .get(&asset.url)
+            .timeout(SETUP_TIMEOUT)
+            .send()
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await?;
+        if !expected.eq_ignore_ascii_case(&hex(&Sha256::digest(&bytes))) {
+            return Err(failed("the downloaded setup does not match its checksum"));
         }
-
-        run(
-            Command::new("tar")
-                .arg("-xzf")
-                .arg(&archive)
-                .arg("-C")
-                .arg(&dir),
-            "unpacking the archive",
-        )
-        .await?;
-        let installer = dir
-            .join(format!("musubi-{}-x86_64-linux", update.version))
-            .join("install.sh");
-        run(
-            Command::new("sh")
-                .arg(&installer)
-                .arg("--prefix")
-                .arg(prefix),
-            "install.sh",
-        )
-        .await?;
-        let _ = tokio::fs::remove_dir_all(&dir).await;
+        tokio::fs::create_dir_all(&dir).await?;
+        let setup = dir.join(format!("musubi-{}-setup.exe", update.version));
+        tokio::fs::write(&setup, bytes).await?;
+        *self.inner.setup.lock().unwrap_or_else(|e| e.into_inner()) = Some(setup);
         Ok(())
     }
 
-    /// Clones the release tag and runs `makepkg -si` on its PKGBUILD in a terminal, where
-    /// sudo can ask for the password.
-    async fn start_makepkg(&self, update: &Update, package: &str) -> Result<UpdateOutcome> {
-        let dir = self.update_dir().await?;
-        let build_dir = dir.join(package);
-        let script = dir.join("update.sh");
-        tokio::fs::write(&script, pacman_script(package, update.version, &build_dir)).await?;
+    /// Gets ready to hand over to the downloaded setup: the caller quits, and `main` runs
+    /// [`Self::replacement`]. With `hidden` the new version starts in the tray.
+    pub fn prepare_restart(&self, hidden: bool) -> Result<()> {
+        let setup = self
+            .inner
+            .setup
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .filter(|setup| setup.is_file())
+            .ok_or_else(|| failed("the downloaded setup is gone"))?;
+        let command = setup_command(&setup, &std::env::current_exe()?, hidden);
+        *self
+            .inner
+            .replacement
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(command);
+        Ok(())
+    }
 
-        let preferred = std::env::var("TERMINAL").ok();
-        let manual = || UpdateOutcome::Manual {
-            command: Some(makepkg_command(update.version, &build_dir)),
-            page: update.page.clone(),
-        };
-        let Some((program, args)) = terminal_command(preferred.as_deref(), on_path, &script) else {
-            return Ok(manual());
-        };
-        let started = Command::new(&program)
-            .args(&args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-        Ok(match started {
-            Ok(_) => UpdateOutcome::Started,
-            Err(error) => {
-                tracing::warn!(%program, %error, "could not open a terminal for the update");
-                manual()
-            }
-        })
+    /// What to run once the app has ended, after [`Self::prepare_restart`].
+    pub fn replacement(&self) -> Option<std::process::Command> {
+        self.inner.replacement.lock().ok()?.take()
     }
 }
 
@@ -506,71 +343,43 @@ mod tests {
     }
 
     #[test]
-    fn install_prefix_is_read_from_the_binary_path() {
-        let prefix = |exe| script_prefix(Path::new(exe));
-        assert_eq!(
-            prefix("/home/me/.local/bin/musubi"),
-            Some(Path::new("/home/me/.local"))
-        );
-        assert_eq!(
-            prefix("/opt/my apps/bin/musubi"),
-            Some(Path::new("/opt/my apps"))
-        );
-        assert_eq!(prefix("/home/me/src/musubi/target/debug/musubi"), None);
-        assert_eq!(prefix("/home/me/.local/bin/other"), None);
-    }
-
-    /// The pacman update builds the PKGBUILD of the release tag, so it has to carry the
-    /// version of that release.
-    #[test]
-    fn root_pkgbuild_has_the_workspace_version() {
-        let pkgbuild = include_str!("../../../PKGBUILD");
-        let pkgver = pkgbuild
-            .lines()
-            .find_map(|line| line.strip_prefix("pkgver="))
-            .and_then(Version::parse);
-        assert_eq!(pkgver, Some(Version::current()), "set pkgver in PKGBUILD");
+    fn only_a_copy_below_the_folder_of_the_setup_belongs_to_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("Musubi").join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let exe = bin.join("musubi.exe");
+        std::fs::write(&exe, "").unwrap();
+        assert!(installed_at(&exe, &dir.path().join("Musubi")));
+        assert!(!installed_at(&exe, &dir.path().join("Mus")));
+        assert_eq!(detect_install(), InstallKind::Other, "a test is no install");
     }
 
     #[test]
-    fn terminal_is_chosen_with_its_way_to_run_a_command() {
-        let script = Path::new("/tmp/u.sh");
-        let only = |name: &'static str| move |candidate: &str| candidate == name;
-        let run = |args: &[&str]| {
-            let mut all: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
-            all.extend(["sh".to_owned(), "/tmp/u.sh".to_owned()]);
-            all
+    fn the_setup_asks_nothing_and_starts_this_program_again() {
+        let args = |hidden| -> Vec<String> {
+            setup_command(
+                Path::new("setup.exe"),
+                Path::new(r"C:\my apps\m.exe"),
+                hidden,
+            )
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
         };
-        assert_eq!(
-            terminal_command(None, only("konsole"), script),
-            Some(("konsole".to_owned(), run(&["-e"])))
-        );
-        assert_eq!(
-            terminal_command(None, only("gnome-terminal"), script),
-            Some(("gnome-terminal".to_owned(), run(&["--"])))
-        );
-        // $TERMINAL wins over the list, also with a full path and when it is unknown.
-        assert_eq!(
-            terminal_command(Some("/usr/bin/kitty"), |_| true, script),
-            Some(("/usr/bin/kitty".to_owned(), run(&[])))
-        );
-        assert_eq!(
-            terminal_command(Some("st"), |_| true, script),
-            Some(("st".to_owned(), run(&["-e"])))
-        );
-        // A $TERMINAL that is not installed is skipped.
-        assert_eq!(
-            terminal_command(Some("st"), only("xterm"), script),
-            Some(("xterm".to_owned(), run(&["-e"])))
-        );
-        assert_eq!(terminal_command(None, |_| false, script), None);
+        assert!(args(false).contains(&"/VERYSILENT".to_owned()));
+        assert!(args(false).contains(&r#"/RELAUNCH="C:\my apps\m.exe""#.to_owned()));
+        assert!(!args(false).contains(&"/TRAY=1".to_owned()));
+        assert!(args(true).contains(&"/TRAY=1".to_owned()));
     }
 
     #[test]
-    fn pacman_script_quotes_its_directory() {
-        let version = Version::parse("0.5.0").unwrap();
-        let script = pacman_script("musubi", version, Path::new("/home/o'neil/.cache/x"));
-        assert!(script.contains("git clone --depth 1 --branch v0.5.0 "));
-        assert!(script.contains(r"cd '/home/o'\''neil/.cache/x' && makepkg -si"));
+    fn the_setup_script_uses_the_same_id() {
+        let script = include_str!("../../../packaging/musubi.iss");
+        let id = UNINSTALL_KEY
+            .rsplit('\\')
+            .next()
+            .and_then(|key| key.strip_suffix("_is1"))
+            .unwrap();
+        assert!(script.contains(&format!("AppId={{{id}")));
     }
 }

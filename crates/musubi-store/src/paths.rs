@@ -1,9 +1,8 @@
-//! XDG-konforme Pfade.
+//! Where Musubi keeps its files.
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use directories::{BaseDirs, ProjectDirs, UserDirs};
+use directories::{ProjectDirs, UserDirs};
 
 #[derive(Debug, Clone)]
 pub struct Paths {
@@ -13,22 +12,16 @@ pub struct Paths {
     pub state_dir: PathBuf,
     /// Default folder for offline downloads. Created only when the first download starts.
     pub downloads_dir: PathBuf,
-    /// Where the desktop looks for programs to start at login.
-    pub autostart_dir: PathBuf,
+    /// The registry key below `HKEY_CURRENT_USER` that holds what Windows starts at login.
+    pub autostart_key: String,
 }
 
 impl Paths {
-    /// Ermittelt die Standardpfade anhand der XDG-Variablen.
+    /// The usual places: settings and data in `%APPDATA%`, the rest in `%LOCALAPPDATA%`.
     pub fn resolve() -> std::io::Result<Self> {
         let dirs = ProjectDirs::from("", "", "musubi")
             .ok_or_else(|| std::io::Error::other("could not determine the home directory"))?;
-        let base = BaseDirs::new()
-            .ok_or_else(|| std::io::Error::other("could not determine the home directory"))?;
-        let state_dir = dirs
-            .state_dir()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| dirs.data_local_dir().join("state"));
-        // The XDG videos folder, which may carry a translated name, else `~/Videos`.
+        // The videos folder may have been moved to another drive.
         let videos = UserDirs::new().and_then(|user| {
             user.video_dir()
                 .map(Path::to_path_buf)
@@ -38,8 +31,8 @@ impl Paths {
             config_dir: dirs.config_dir().to_path_buf(),
             data_dir: dirs.data_dir().to_path_buf(),
             cache_dir: dirs.cache_dir().to_path_buf(),
-            state_dir,
-            autostart_dir: base.config_dir().join("autostart"),
+            state_dir: dirs.data_local_dir().join("state"),
+            autostart_key: r"Software\Microsoft\Windows\CurrentVersion".to_owned(),
             downloads_dir: videos
                 .unwrap_or_else(|| dirs.data_dir().join("downloads"))
                 .join("Musubi"),
@@ -48,14 +41,15 @@ impl Paths {
         Ok(paths)
     }
 
-    /// Alle Pfade unterhalb eines Wurzelverzeichnisses (für Tests).
+    /// All paths below one directory, and a registry key of its own. For tests.
     pub fn under(root: &Path) -> std::io::Result<Self> {
+        let name = root.file_name().unwrap_or_default().to_string_lossy();
         let paths = Self {
             config_dir: root.join("config"),
             data_dir: root.join("data"),
             cache_dir: root.join("cache"),
             state_dir: root.join("state"),
-            autostart_dir: root.join("autostart"),
+            autostart_key: format!(r"Software\Musubi tests\{name}"),
             downloads_dir: root.join("videos").join("Musubi"),
         };
         paths.ensure()?;
@@ -65,7 +59,6 @@ impl Paths {
     fn ensure(&self) -> std::io::Result<()> {
         for dir in [&self.config_dir, &self.data_dir] {
             std::fs::create_dir_all(dir)?;
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
         }
         std::fs::create_dir_all(self.images_dir())?;
         std::fs::create_dir_all(&self.state_dir)?;

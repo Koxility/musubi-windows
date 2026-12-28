@@ -1285,6 +1285,81 @@ pub fn view(app: &App) -> Element<'_, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wiremock::matchers::{header, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    /// Opens a video as a session does and plays it to its end.
+    async fn plays(url: String, token: Option<&str>) {
+        assert!(embedded_player().is_some(), "GStreamer is incomplete");
+        let request = OpenRequest {
+            http_headers: token
+                .map(|token| SecretString::from(format!("X-Token: {token}")))
+                .into_iter()
+                .collect(),
+            first: PlayItem {
+                url: SecretString::from(url.clone()),
+                ..item("clip")
+            },
+        };
+        let prepared = prepare_clip(request)
+            .await
+            .unwrap_or_else(|error| panic!("{url}: {error}"));
+        let pipeline = &prepared.pipeline;
+        assert!(pipeline.property::<i32>("n-video") > 0, "{url}: no picture");
+        assert!(pipeline.property::<i32>("n-audio") > 0, "{url}: no sound");
+        assert!(
+            prepared
+                .sink
+                .try_pull_preroll(gst::ClockTime::from_seconds(5))
+                .is_some()
+        );
+        pipeline.set_state(gst::State::Playing).unwrap();
+        let mut pictures = 0;
+        while prepared
+            .sink
+            .try_pull_sample(gst::ClockTime::from_seconds(10))
+            .is_some()
+        {
+            pictures += 1;
+        }
+        assert!(
+            prepared.sink.is_eos(),
+            "{url}: {}",
+            pipeline_error(pipeline)
+        );
+        assert!(pictures > 10, "{url}: only {pictures} pictures");
+        discard(&prepared);
+    }
+
+    /// The formats a Jellyfin server usually has. The setup is checked with this test as
+    /// well, against the plugins it ships.
+    #[tokio::test]
+    async fn plays_common_formats_from_a_server_that_wants_a_login() {
+        let server = MockServer::start().await;
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/media");
+        for file in [
+            "h264-aac-ass.mkv",
+            "hevc10-opus.mkv",
+            "av1-flac.mkv",
+            "h264-ac3.mp4",
+        ] {
+            let bytes = std::fs::read(format!("{folder}/{file}")).unwrap();
+            Mock::given(path(format!("/{file}")))
+                .and(header("X-Token", "secret"))
+                .respond_with(ResponseTemplate::new(200).set_body_bytes(bytes))
+                .mount(&server)
+                .await;
+            plays(format!("{}/{file}", server.uri()), Some("secret")).await;
+        }
+    }
+
+    /// Reads the address from `MUSUBI_TEST_HTTPS_VIDEO`. Checks that the TLS library is found.
+    #[tokio::test]
+    #[ignore = "needs the network"]
+    async fn plays_over_https() {
+        let url = std::env::var("MUSUBI_TEST_HTTPS_VIDEO").expect("an address to play");
+        plays(url, None).await;
+    }
 
     fn item(title: &str) -> PlayItem {
         PlayItem {

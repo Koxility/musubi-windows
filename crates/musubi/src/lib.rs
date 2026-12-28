@@ -1,4 +1,5 @@
-//! Einstiegspunkt: Kommandozeile, Logging und Start der Oberfläche.
+//! Logging, startup and the command line, shared by the two programs: `musubi.exe` shows
+//! the window and has no console, `musubi-cli.exe` runs in one.
 
 use std::io::{BufRead, Write};
 use std::sync::Arc;
@@ -15,13 +16,30 @@ use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
 #[command(
-    name = "musubi",
+    name = "musubi-cli",
     version,
     about = "Jellyfin streaming and AniList management"
 )]
 struct Cli {
     #[command(subcommand)]
-    command: Option<Command>,
+    command: Command,
+}
+
+#[derive(Parser)]
+#[command(name = "musubi", version)]
+struct App {
+    #[command(subcommand)]
+    command: Option<AppCommand>,
+}
+
+#[derive(Subcommand)]
+enum AppCommand {
+    /// Start the app (also without a command)
+    Gui {
+        /// Start in the tray, without a window
+        #[arg(long)]
+        hidden: bool,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -32,30 +50,26 @@ enum ServiceArg {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Start the app (also without a command)
-    Gui {
-        /// Start in the tray, without a window
-        #[arg(long)]
-        hidden: bool,
-    },
-    /// Bei einem Dienst anmelden
+    /// Log in to a service
     Login {
         service: ServiceArg,
-        /// AniList: Token von Hand einfügen statt lokalem Redirect
+        /// AniList: paste the token by hand instead of using the local redirect
         #[arg(long)]
         pin: bool,
-        /// Jellyfin: API-Key statt Passwort verwenden
+        /// Jellyfin: use an API key instead of the password
         #[arg(long)]
         api_key: bool,
     },
-    /// Von einem Dienst abmelden
+    /// Log out of a service
     Logout { service: ServiceArg },
-    /// Jellyfin und AniList abgleichen
+    /// Compare Jellyfin and AniList and settle the differences
     Sync {
-        /// Nur anzeigen, nichts ändern
+        /// Only show them, change nothing
         #[arg(long)]
         dry_run: bool,
     },
+    /// Close a running Musubi
+    Quit,
 }
 
 fn init_logging(paths: &Paths) -> tracing_appender::non_blocking::WorkerGuard {
@@ -148,7 +162,7 @@ async fn run_sync(core: &Core, dry_run: bool) -> Result<()> {
         return Ok(());
     }
     let report = core.apply_sync(&rows).await?;
-    // Das Binary endet gleich: Auf die Outbox warten, damit Änderungen wirklich gesendet sind.
+    // The program ends right after: wait for the outbox, so the changes are really sent.
     for _ in 0..600 {
         if core.pending_writes().await?.is_empty() {
             break;
@@ -202,69 +216,61 @@ fn run_gui(
     Ok(())
 }
 
-fn main() -> Result<()> {
-    let cli = Cli::parse();
+/// `musubi.exe`: the window and the tray.
+pub fn run_app() -> Result<()> {
+    let hidden = matches!(App::parse().command, Some(AppCommand::Gui { hidden: true }));
     let paths = Paths::resolve().context("could not prepare the data directories")?;
     let _log_guard = init_logging(&paths);
 
     let runtime = tokio::runtime::Runtime::new()?;
-    let hidden = match cli.command {
-        None => Some(false),
-        Some(Command::Gui { hidden }) => Some(hidden),
-        _ => None,
-    };
     // Before the database opens: two apps at once would both work through its queues.
-    let instance = match hidden {
-        Some(hidden) => match runtime.block_on(Instance::claim(!hidden)) {
-            Some(instance) => Some(instance),
-            None => return Ok(()),
-        },
-        None => None,
+    let Some(instance) = runtime.block_on(Instance::claim(!hidden)) else {
+        return Ok(());
     };
-    let (player, video) = match instance
-        .is_some()
-        .then(musubi_gui::embedded_player)
-        .flatten()
-    {
-        Some((player, video)) => (Some(player), Some(video)),
-        None => (None, None),
-    };
+    let (player, video) = musubi_gui::embedded_player().unzip();
     let core = runtime.block_on(Core::open(paths, core_options(player)))?;
+    run_gui(&runtime, &core, video, &instance, hidden)?;
 
-    match cli.command {
-        None | Some(Command::Gui { .. }) => {
-            if let (Some(instance), Some(hidden)) = (&instance, hidden) {
-                run_gui(&runtime, &core, video, instance, hidden)?;
-            }
-        }
-        Some(Command::Login {
-            service,
-            pin,
-            api_key,
-        }) => runtime.block_on(async {
-            match service {
-                ServiceArg::Jellyfin => login_jellyfin(&core, api_key).await,
-                ServiceArg::Anilist => login_anilist(&core, pin).await,
-            }
-        })?,
-        Some(Command::Logout { service }) => runtime.block_on(async {
-            match service {
-                ServiceArg::Jellyfin => core.logout_jellyfin().await,
-                ServiceArg::Anilist => core.logout_anilist().await,
-            }
-        })?,
-        Some(Command::Sync { dry_run }) => runtime.block_on(run_sync(&core, dry_run))?,
-    }
     let replacement = core.replacement();
-    if let Some(instance) = instance {
-        runtime.block_on(instance.release());
-    }
+    runtime.block_on(instance.release());
     drop(core);
     runtime.shutdown_timeout(std::time::Duration::from_secs(1));
-    if let Some(mut next) = replacement {
-        use std::os::unix::process::CommandExt;
-        // Only comes back when it failed.
-        return Err(next.exec()).context("could not start the new version");
+    if let Some(mut setup) = replacement {
+        setup.spawn().context("could not start the setup")?;
     }
     Ok(())
+}
+
+/// `musubi-cli.exe`: everything that needs no window.
+pub fn run_cli() -> Result<()> {
+    let command = Cli::parse().command;
+    let runtime = tokio::runtime::Runtime::new()?;
+    if matches!(command, Command::Quit) {
+        anyhow::ensure!(
+            runtime.block_on(Instance::quit_running()),
+            "Musubi did not quit"
+        );
+        return Ok(());
+    }
+    let paths = Paths::resolve().context("could not prepare the data directories")?;
+    let _log_guard = init_logging(&paths);
+    let core = runtime.block_on(Core::open(paths, core_options(None)))?;
+    runtime.block_on(async {
+        match command {
+            Command::Login {
+                service,
+                pin,
+                api_key,
+            } => match service {
+                ServiceArg::Jellyfin => login_jellyfin(&core, api_key).await,
+                ServiceArg::Anilist => login_anilist(&core, pin).await,
+            },
+            Command::Logout { service } => Ok(match service {
+                ServiceArg::Jellyfin => core.logout_jellyfin().await,
+                ServiceArg::Anilist => core.logout_anilist().await,
+            }?),
+            Command::Sync { dry_run } => run_sync(&core, dry_run).await,
+            Command::Quit => Ok(()),
+        }
+    })
 }

@@ -1766,7 +1766,6 @@ async fn only_a_newer_release_counts_as_an_update() {
             assert_eq!(
                 core.install_update(&update).await.unwrap(),
                 UpdateOutcome::Manual {
-                    command: None,
                     page: update.page.clone()
                 }
             );
@@ -1791,127 +1790,65 @@ async fn a_failing_update_check_is_an_error_not_an_update() {
     ));
 }
 
-/// The release tag carries a PKGBUILD of its version, so a pacman copy needs nothing beyond
-/// the release itself.
-#[tokio::test]
-async fn a_pacman_copy_is_offered_the_release() {
-    let dir = tempfile::tempdir().unwrap();
-    let github = MockServer::start().await;
-    mock_release(&github, release("v99.0.0")).await;
-    let pacman = InstallKind::Pacman {
-        package: "musubi".to_owned(),
-    };
-    let core = update_core(dir.path(), &github, pacman).await;
+const SETUP: &[u8] = b"a setup";
+/// SHA-256 of [`SETUP`].
+const SETUP_SHA256: &str = "65ebedb652fdfa1da9929edb8c3d274bbb050e241a5fee62f5269dbb5154fe31";
 
-    let update = core.check_for_update().await.unwrap();
-
-    assert_eq!(
-        update.map(|u| u.version.to_string()).as_deref(),
-        Some("99.0.0")
-    );
-}
-
-/// Packs a release archive whose `install.sh` only records the prefix it was given, and
-/// serves it with `checksum` as its published checksum (`None` for the real one).
-async fn mock_archive(root: &Path, github: &MockServer, checksum: Option<&str>) {
-    let name = "musubi-99.0.0-x86_64-linux";
-    let tree = root.join("tree").join(name);
-    std::fs::create_dir_all(&tree).unwrap();
-    std::fs::write(
-        tree.join("install.sh"),
-        "#!/bin/sh\nset -eu\n[ \"$1\" = --prefix ]\nmkdir -p \"$2\"\necho new > \"$2/installed\"\n",
-    )
-    .unwrap();
-    let archive = root.join("archive.tar.gz");
-    let run = |program: &str, args: &[&std::ffi::OsStr]| {
-        let output = std::process::Command::new(program)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{program} failed");
-        String::from_utf8(output.stdout).unwrap()
-    };
-    run(
-        "tar",
-        &[
-            "-czf".as_ref(),
-            archive.as_ref(),
-            "-C".as_ref(),
-            root.join("tree").as_ref(),
-            name.as_ref(),
-        ],
-    );
-    let real = run("sha256sum", &[archive.as_ref()]);
-    let real = real.split_whitespace().next().unwrap().to_owned();
-    let file = format!("{name}.tar.gz");
-    mock_release(
-        github,
+/// Serves a release whose setup is [`SETUP`], published with `checksum`.
+async fn mock_setup(github: &MockServer, checksum: &str) {
+    let file = "musubi-99.0.0-x86_64-setup.exe";
+    let asset = |name: &str| {
         json!({
-            "tag_name": "v99.0.0",
-            "html_url": "https://example.org/releases/v99.0.0",
-            "assets": [
-                { "name": file, "browser_download_url": format!("{}/dl/{file}", github.uri()) },
-                {
-                    "name": format!("{file}.sha256"),
-                    "browser_download_url": format!("{}/dl/{file}.sha256", github.uri()),
-                },
-            ],
-        }),
-    )
-    .await;
+            "name": name,
+            "browser_download_url": format!("{}/dl/{name}", github.uri()),
+        })
+    };
+    let mut release = release("v99.0.0");
+    release["assets"] = json!([asset(file), asset(&format!("{file}.sha256"))]);
+    mock_release(github, release).await;
     Mock::given(method("GET"))
         .and(path(format!("/dl/{file}")))
-        .respond_with(ResponseTemplate::new(200).set_body_bytes(std::fs::read(&archive).unwrap()))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(SETUP))
         .mount(github)
         .await;
     Mock::given(method("GET"))
         .and(path(format!("/dl/{file}.sha256")))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_string(format!("{}  {file}\n", checksum.unwrap_or(&real))),
-        )
+        .respond_with(ResponseTemplate::new(200).set_body_string(format!("{checksum}  {file}\n")))
         .mount(github)
         .await;
 }
 
 #[tokio::test]
-async fn a_script_install_updates_itself_from_the_release_archive() {
+async fn an_installed_copy_hands_over_to_the_new_setup() {
     let dir = tempfile::tempdir().unwrap();
     let github = MockServer::start().await;
-    mock_archive(dir.path(), &github, None).await;
-    // A prefix with a space, as install.sh has to cope with.
-    let prefix = dir.path().join("my apps");
-    let install = InstallKind::Script {
-        prefix: prefix.clone(),
-    };
-    let core = update_core(dir.path(), &github, install).await;
+    mock_setup(&github, SETUP_SHA256).await;
+    let core = update_core(dir.path(), &github, InstallKind::Setup).await;
 
     let update = core.check_for_update().await.unwrap().expect("an update");
     let outcome = core.install_update(&update).await.unwrap();
+    assert_eq!(outcome, UpdateOutcome::Ready);
+    assert!(core.replacement().is_none(), "not before the app is ready");
 
-    assert_eq!(outcome, UpdateOutcome::Installed);
-    assert_eq!(
-        std::fs::read_to_string(prefix.join("installed")).unwrap(),
-        "new\n"
-    );
+    core.prepare_restart(true).unwrap();
+    let command = core.replacement().expect("the setup");
+    assert_eq!(std::fs::read(command.get_program()).unwrap(), SETUP);
+    assert!(command.get_args().any(|arg| arg == "/TRAY=1"));
 }
 
 #[tokio::test]
-async fn an_archive_that_fails_its_checksum_is_not_installed() {
+async fn a_setup_that_fails_its_checksum_is_not_kept() {
     let dir = tempfile::tempdir().unwrap();
     let github = MockServer::start().await;
-    mock_archive(dir.path(), &github, Some(&"0".repeat(64))).await;
-    let prefix = dir.path().join("prefix");
-    let install = InstallKind::Script {
-        prefix: prefix.clone(),
-    };
-    let core = update_core(dir.path(), &github, install).await;
+    mock_setup(&github, &"0".repeat(64)).await;
+    let core = update_core(dir.path(), &github, InstallKind::Setup).await;
 
     let update = core.check_for_update().await.unwrap().expect("an update");
     let result = core.install_update(&update).await;
 
     assert!(matches!(result, Err(CoreError::Update(_))), "{result:?}");
-    assert!(!prefix.join("installed").exists());
+    assert!(core.prepare_restart(false).is_err());
+    assert!(!dir.path().join("profile/cache/update").exists());
 }
 
 // Downloads -------------------------------------------------------------------------------

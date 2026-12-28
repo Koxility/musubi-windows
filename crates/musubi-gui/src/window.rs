@@ -8,8 +8,8 @@ use iced::{Element, Subscription, Task};
 use crate::app::{App, Message};
 use crate::{logo, video};
 
-/// How long a start without a window waits for a tray to appear. Right after login the
-/// panel is often later than the programs.
+/// How long a start without a window waits for its tray icon. Right after login the taskbar
+/// may be later than the programs.
 const TRAY_WAIT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone)]
@@ -20,12 +20,7 @@ pub enum Msg {
     TrayDue,
     /// The size of the window, asked for after a change.
     Measured(iced::Size),
-    Nothing,
 }
-
-/// Must match the name of `packaging/musubi.desktop`: Wayland finds the icon of a window
-/// through the launcher entry with this name.
-const APP_ID: &str = "musubi";
 
 /// The window the measures in this crate are made for. In a larger one everything grows.
 const DESIGNED_FOR: iced::Size = iced::Size::new(1700.0, 950.0);
@@ -85,10 +80,6 @@ fn settings() -> window::Settings {
         icon: logo::window_icon(),
         // Musubi decides itself what closing the window means.
         exit_on_close_request: false,
-        platform_specific: window::settings::PlatformSpecific {
-            application_id: APP_ID.to_owned(),
-            ..Default::default()
-        },
         ..Default::default()
     }
 }
@@ -104,24 +95,19 @@ pub fn view(app: &App, _: Id) -> Element<'_, Message> {
 
 /// Shows the tray icon and, unless `hidden`, the window.
 pub fn start(app: &mut App, hidden: bool) -> Task<Message> {
-    let tray = update_tray(app);
-    let first = if hidden {
+    update_tray(app);
+    if hidden {
         Task::perform(tokio::time::sleep(TRAY_WAIT), |()| {
             Message::Window(Msg::TrayDue)
         })
     } else {
         show(app)
-    };
-    Task::batch([tray, first])
+    }
 }
 
 /// Shows or removes the tray icon after a change of the settings.
-pub fn update_tray(app: &App) -> Task<Message> {
-    let core = app.core.clone();
-    Task::perform(
-        async move { core.update_tray(logo::tray_icon()).await },
-        |()| Message::Window(Msg::Nothing),
-    )
+pub fn update_tray(app: &App) {
+    app.core.update_tray(logo::tray_icon());
 }
 
 /// Opens the window, or brings the open one to the front.
@@ -153,15 +139,18 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             }
             app.window = None;
             app.home.hero.stop();
-            let core = app.core.clone();
-            let explain = Task::perform(async move { core.explain_background().await }, |()| {
-                Message::Window(Msg::Nothing)
-            });
-            let stop = video::update(app, video::Msg::Stop);
-            Task::batch([stop.chain(window::close(id)), explain])
+            app.core.explain_background();
+            video::update(app, video::Msg::Stop).chain(window::close(id))
         }
-        Msg::TrayDue if app.window.is_none() && !app.core.stays_in_background() => show(app),
-        Msg::CloseRequested(_) | Msg::TrayDue | Msg::Nothing => Task::none(),
+        Msg::TrayDue if app.window.is_none() => {
+            update_tray(app);
+            if app.core.stays_in_background() {
+                Task::none()
+            } else {
+                show(app)
+            }
+        }
+        Msg::CloseRequested(_) | Msg::TrayDue => Task::none(),
     }
 }
 
@@ -196,11 +185,5 @@ mod tests {
         }
         assert_eq!(app.scale, scale_for(window));
         assert!((app.size.width * app.scale - window.width).abs() < 1.0);
-    }
-
-    #[test]
-    fn the_launcher_entry_names_the_window() {
-        let entry = include_str!("../../../packaging/musubi.desktop");
-        assert!(entry.contains(&format!("StartupWMClass={APP_ID}\n")));
     }
 }

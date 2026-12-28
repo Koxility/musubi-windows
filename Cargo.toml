@@ -16,7 +16,7 @@ unsafe_code = "forbid"
 all = { level = "warn", priority = -1 }
 
 [workspace.dependencies]
-# Interne Crates
+# Internal crates
 musubi-domain = { path = "crates/musubi-domain" }
 musubi-jellyfin = { path = "crates/musubi-jellyfin" }
 musubi-anilist = { path = "crates/musubi-anilist" }
@@ -30,7 +30,7 @@ musubi-gui = { path = "crates/musubi-gui" }
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "net", "process", "sync", "time", "signal", "io-util", "fs"] }
 async-trait = "0.1"
 
-# HTTP und Serialisierung
+# HTTP and serialisation
 reqwest = { version = "0.13", features = ["json", "query"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -38,23 +38,24 @@ toml = "1.2"
 url = "2.5"
 base64 = "0.23"
 
-# Fehler und Logging
+# Errors and logging
 thiserror = "2"
 anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-appender = "0.2"
 
-# Persistenz und Secrets
+# Persistence and secrets
 secrecy = "0.10"
 keyring-core = "1"
-zbus-secret-service-keyring-store = { version = "2", default-features = false, features = ["rt-tokio", "crypto-rust"] }
+# The Windows Credential Manager
+windows-native-keyring-store = { version = "1.1", default-features = false }
 # The version rusqlite_migration is built against; both link the same SQLite.
 rusqlite = { version = "0.43", features = ["bundled"] }
 rusqlite_migration = "2.9"
 directories = "6"
 
-# Sonstiges
+# Other
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 strsim = "0.11"
@@ -66,15 +67,23 @@ rpassword = "8"
 # Offline downloads: checksums of finished files, and free space on the target drive
 sha2 = "0.11"
 fs4 = "1.1"
-# The folder dialog for downloads, through the XDG desktop portal (no GTK)
-rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
+# The folder dialog for downloads
+rfd = { version = "0.18", default-features = false }
 
-# Desktop notifications over D-Bus. The secret service store uses the same version.
-zbus = { version = "6", default-features = false, features = ["tokio"] }
-# Media keys and media controls
-mpris-server = { version = "0.11", features = ["tokio"] }
-# The tray icon, over D-Bus and without GTK
-ksni = { version = "0.4", default-features = false, features = ["tokio"] }
+# Media controls and notifications
+windows = { version = "0.101", features = [
+    "Data_Xml_Dom",
+    "Foundation",
+    "Media",
+    "Media_Playback",
+    "Storage",
+    "Storage_Streams",
+    "UI_Notifications",
+] }
+# The autostart entry, and how this copy was installed
+windows-registry = "0.101"
+tray-icon = { version = "0.29", default-features = false }
+keepawake = { version = "0.6", default-features = false }
 
 # GUI
 iced = { version = "0.14", features = ["image", "svg", "tokio", "advanced", "selector"] }
@@ -84,6 +93,9 @@ gstreamer-app = "0.23"
 
 # Renders the logo for the window icon. iced draws SVGs with the same version.
 resvg = { version = "0.45", default-features = false }
+
+# Icon and version details of the programs
+winresource = "0.1"
 
 # Tests
 wiremock = "0.6"

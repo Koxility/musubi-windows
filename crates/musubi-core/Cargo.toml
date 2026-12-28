@@ -32,9 +32,10 @@ uuid.workspace = true
 sha2.workspace = true
 fs4.workspace = true
 url.workspace = true
-zbus.workspace = true
-mpris-server.workspace = true
-ksni.workspace = true
+windows.workspace = true
+windows-registry.workspace = true
+tray-icon.workspace = true
+keepawake.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

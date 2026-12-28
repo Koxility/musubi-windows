@@ -1,15 +1,14 @@
-//! What Musubi tells the desktop over D-Bus. Everything here is optional: without a session
-//! bus or without the service on it, the app works the same, just less integrated.
+//! What Musubi tells Windows: media controls, notifications, the tray and more. Everything
+//! here is optional: where a service is missing, the app works the same, just less integrated.
 
 mod autostart;
 mod inhibit;
 mod instance;
-mod mpris;
+mod media;
 pub(crate) mod notify;
 mod tray;
 
 pub use instance::Instance;
-pub(crate) use tray::Tray;
 pub use tray::TrayIcon;
 
 use tokio::sync::broadcast::{Receiver, error::RecvError};
@@ -29,10 +28,10 @@ async fn next(events: &mut Receiver<CoreEvent>) -> Option<CoreEvent> {
 }
 
 impl Core {
-    /// Offers playback to the media controls of the desktop and keeps the screen on while a
-    /// video plays. Only for a running window, not for commands such as `musubi sync`.
+    /// Offers playback to the media controls of Windows and keeps the screen on while a
+    /// video plays. Only for a running window, not for commands such as `musubi-cli sync`.
     pub fn join_desktop(&self) {
-        tokio::spawn(mpris::run(
+        tokio::spawn(media::run(
             self.subscribe(),
             std::sync::Arc::downgrade(&self.inner),
         ));

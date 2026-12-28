@@ -2,7 +2,6 @@
 
 use std::fmt;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
 
 use iced::widget::{column, pick_list, row, text};
 use iced::{Center, Element, Fill, Task};
@@ -15,8 +14,6 @@ use crate::images::ImageKey;
 use crate::{library, settings, theme, ui};
 
 const POSTER: (f32, f32) = (46.0, 69.0);
-/// Nobody picks a folder this fast; an answer within it means the dialog never opened.
-const DIALOG_FAILED_WITHIN: Duration = Duration::from_millis(500);
 /// Steps for the download limit; `None` is no limit.
 const LIMITS: [Option<u64>; 8] = [
     None,
@@ -71,7 +68,7 @@ pub enum Msg {
     ChooseFolder,
     /// The folder picked, and whether the dialog answered too fast for a person to have
     /// used it.
-    FolderChosen(Option<PathBuf>, bool),
+    FolderChosen(Option<PathBuf>),
     DefaultFolder,
     Limit(LimitOption),
     RemoveWatched,
@@ -161,32 +158,21 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             let start = core.download_folder();
             return Task::perform(
                 async move {
-                    let opened = Instant::now();
-                    let folder = rfd::AsyncFileDialog::new()
+                    rfd::AsyncFileDialog::new()
                         .set_title("Folder for downloads")
                         .set_directory(start)
                         .pick_folder()
                         .await
-                        .map(|handle| handle.path().to_path_buf());
-                    (folder, opened.elapsed() < DIALOG_FAILED_WITHIN)
+                        .map(|handle| handle.path().to_path_buf())
                 },
-                |(folder, instant)| Message::Downloads(Msg::FolderChosen(folder, instant)),
+                |folder| Message::Downloads(Msg::FolderChosen(folder)),
             );
         }
-        Msg::FolderChosen(Some(folder), _) => {
+        Msg::FolderChosen(Some(folder)) => {
             app.downloads.choosing = false;
             return perform(async move { core.set_download_folder(&folder).await });
         }
-        // The dialog never showed: without a desktop portal there is none to show.
-        Msg::FolderChosen(None, true) => {
-            app.downloads.choosing = false;
-            app.toast(
-                "The folder dialog could not open; it needs xdg-desktop-portal. Set folder \
-                 under [downloads] in config.toml instead.",
-                false,
-            );
-        }
-        Msg::FolderChosen(None, false) => app.downloads.choosing = false,
+        Msg::FolderChosen(None) => app.downloads.choosing = false,
         Msg::DefaultFolder => app.report(core.reset_download_folder().map_err(|e| e.to_string())),
         Msg::Limit(LimitOption(limit)) => {
             app.report(core.set_download_limit(limit).map_err(|e| e.to_string()));

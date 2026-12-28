@@ -71,7 +71,7 @@ async fn take_due(inner: &Inner, entries: &[ListEntry]) -> Result<Vec<Aired>> {
 
 async fn announce(inner: &Inner, aired: &[Aired]) {
     for Aired { episode, title, .. } in aired {
-        notify::announce(inner, title, &format!("Episode {episode} has aired.")).await;
+        notify::announce(inner, title, &format!("Episode {episode} has aired."));
     }
 }
 

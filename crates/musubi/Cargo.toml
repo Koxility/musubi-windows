@@ -9,6 +9,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[lib]
+name = "musubi_app"
+path = "src/lib.rs"
+
 [dependencies]
 musubi-core.workspace = true
 musubi-gui.workspace = true
@@ -20,3 +24,6 @@ tracing-appender.workspace = true
 clap.workspace = true
 rpassword.workspace = true
 secrecy.workspace = true
+
+[build-dependencies]
+winresource.workspace = true
