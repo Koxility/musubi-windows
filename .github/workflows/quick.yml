@@ -1,0 +1,31 @@
+name: Quick
+on: {push: {branches: [claude/youthful-dirac-av9v2y]}}
+permissions: {contents: read, actions: read}
+env:
+  GSTREAMER_1_0_ROOT_MSVC_X86_64: C:\gstreamer\1.0\msvc_x86_64
+  PKG_CONFIG_PATH: C:\gstreamer\1.0\msvc_x86_64\lib\pkgconfig
+defaults: {run: {shell: pwsh}}
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache/restore@v6
+        with: {path: 'C:\gstreamer', key: gstreamer-msvc-x86_64-1.28.8}
+      - run: '"$env:GSTREAMER_1_0_ROOT_MSVC_X86_64\bin" >> $env:GITHUB_PATH'
+      - uses: dtolnay/rust-toolchain@master
+        with: {toolchain: 1.97.0}
+      - uses: Swatinem/rust-cache@v2
+        with: {shared-key: quick, cache-on-failure: true}
+      - uses: actions/download-artifact@v8
+        with: {name: setup, path: dist, run-id: '52220518194', github-token: '${{ github.token }}'}
+      - run: packaging/smoke-test.ps1
+      - if: always()
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          Get-ChildItem smoke -Filter *.png | ForEach-Object {
+            $i = [Drawing.Image]::FromFile($_.FullName); $f = "$env:TEMP\$($_.BaseName).jpg"
+            $i.Save($f, [Drawing.Imaging.ImageFormat]::Jpeg); $i.Dispose()
+            "@@FILE $($_.BaseName).jpg"; [Convert]::ToBase64String([IO.File]::ReadAllBytes($f)) -split '(.{4000})' | Where-Object { $_ }; "@@END" }
+          "@@LOG"; Get-Content smoke\musubi.log, smoke\media.log -ErrorAction SilentlyContinue | Select-Object -Last 80
