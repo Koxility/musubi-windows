@@ -83,6 +83,16 @@ jobs:
           $version = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^version = "(.+?)"').Groups[1].Value
           packaging/package.ps1 $version -WithNext
 
+      - uses: actions/upload-artifact@v7
+        with:
+          name: setup
+          path: |
+            dist/*.msi
+            dist/*.sha256
+            dist/notes.md
+            dist/next/
+          if-no-files-found: error
+
       - name: Try the setup
         run: packaging/smoke-test.ps1
 
@@ -93,12 +103,3 @@ jobs:
           name: smoke-test
           path: smoke/
           if-no-files-found: ignore
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: setup
-          path: |
-            dist/*.msi
-            dist/*.sha256
-            dist/notes.md
-          if-no-files-found: error
