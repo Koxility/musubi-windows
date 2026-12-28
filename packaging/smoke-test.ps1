@@ -37,6 +37,17 @@ function Save-Screen([string]$name) {
     $canvas.Dispose(); $picture.Dispose()
 }
 
+Add-Type -Namespace Smoke -Name Mouse -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+[DllImport("user32.dll")] public static extern void mouse_event(uint flags, int x, int y, uint data, System.UIntPtr extra);
+'@
+function Send-Click([int]$x, [int]$y) {
+    [Smoke.Mouse]::SetCursorPos($x, $y) | Out-Null
+    Start-Sleep -Milliseconds 200
+    [Smoke.Mouse]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+    [Smoke.Mouse]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+}
+
 function Invoke-Msi([string]$what, [string[]]$arguments) {
     $log = "$out\$($what -replace ' ', '-').log"
     $run = Start-Process msiexec -Wait -PassThru -ArgumentList ($arguments + @('/qn', '/norestart', '/l*v', "`"$log`""))
@@ -46,9 +57,11 @@ function Invoke-Msi([string]$what, [string[]]$arguments) {
 # What Windows Installer knows by the name of Musubi: the version of each entry.
 function Get-Installed {
     $installer = New-Object -ComObject WindowsInstaller.Installer
-    foreach ($code in $installer.Products) {
-        if ($installer.ProductInfo($code, 'InstalledProductName') -eq 'Musubi') {
-            $installer.ProductInfo($code, 'VersionString')
+    # By name, because PowerShell sees no members on this object.
+    $read = { param($name, $arguments) $installer.GetType().InvokeMember($name, 'GetProperty', $null, $installer, $arguments) }
+    foreach ($code in @(& $read 'Products' $null)) {
+        if ((& $read 'ProductInfo' @($code, 'InstalledProductName')) -eq 'Musubi') {
+            & $read 'ProductInfo' @($code, 'VersionString')
         }
     }
 }
@@ -60,6 +73,9 @@ function Get-Listed {
 }
 
 function Get-Musubi { Get-Process musubi -ErrorAction SilentlyContinue }
+
+# By its title, because the toolkit always has a helper window that nobody sees.
+function Test-Window { [bool](Get-Musubi | Where-Object MainWindowTitle -eq 'Musubi') }
 
 # Programs the build needs, built while its GStreamer is still on the path.
 function Get-TestProgram([string[]]$target) {
@@ -98,7 +114,7 @@ try {
 
     # The release build: one window, however often it is started.
     Start-Process "$bin\musubi.exe"
-    Assert (Wait-Until { (Get-Musubi) -and (Get-Musubi).MainWindowHandle -ne 0 }) 'the app opens a window'
+    Assert (Wait-Until { Test-Window }) 'the app opens a window'
     Start-Sleep 5
     Save-Screen 'first-start'
     $first = (Get-Musubi).Id
@@ -114,16 +130,18 @@ try {
     Assert ($updater.WaitForExit(120000)) 'the update is downloaded and checked'
     Assert (Wait-Until { (Get-Musubi) -and (Get-Musubi).Id -ne $first } 180) 'the update starts the new version'
     Start-Sleep 5
-    Assert ((Get-Musubi).MainWindowHandle -eq 0) 'the new version starts in the tray'
+    Assert (-not (Test-Window)) 'the new version starts in the tray'
     $versions = @(Get-Installed)
     Assert ($versions.Count -eq 1 -and $versions[0] -ne $before -and @(Get-Listed).Count -eq 1) 'Windows lists only the new version'
     Assert ((Get-ChildItem "$app\lib\gstreamer-1.0").Count -gt 30) 'all plugins are there after the update'
     Remove-Item "$bin\update-test.exe"
     Start-Process "$bin\musubi.exe"
-    Assert (Wait-Until { (Get-Musubi | Where-Object MainWindowHandle -ne 0) }) 'a later start brings the window back'
+    Assert (Wait-Until { Test-Window }) 'a later start brings the window back'
     & "$bin\musubi-cli.exe" quit
     Assert ($LASTEXITCODE -eq 0 -and (Wait-Until { -not (Get-Musubi) } 10)) 'the command line ends the app'
 
+    # Room for the whole window in the pictures.
+    powershell.exe -NoProfile -Command 'Set-DisplayResolution -Width 1920 -Height 1080 -Force' | Out-Null
     # The debug build talks to the demo servers, with the libraries of the setup.
     Copy-Item target\debug\musubi.exe "$bin\musubi-demo.exe"
     $video = (Resolve-Path crates\musubi-gui\tests\media\h264-aac-ass.mkv).Path
@@ -139,7 +157,12 @@ try {
         Start-Sleep 4
         Save-Screen "demo-page-$page"
     }
-    Assert (-not $window.HasExited) 'the app runs with content'
+    # "Watch Now" on Home. The pictures show whether the video appears in the window.
+    [System.Windows.Forms.SendKeys]::SendWait('^1')
+    Start-Sleep 2
+    Send-Click 410 879
+    foreach ($shot in 1..3) { Start-Sleep -Milliseconds 900; Save-Screen "demo-playing-$shot" }
+    Assert (-not $window.HasExited) 'the app runs with content and plays a video'
     Stop-Process $window, $demo
     $window.WaitForExit()
     Remove-Item "$bin\musubi-demo.exe"
@@ -162,6 +185,28 @@ try {
     Assert (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Musubi.lnk")) 'the start menu entry is gone'
     Assert (Wait-Until { -not (Test-Path "$bin\musubi.exe") }) 'the program is gone'
     Assert (Test-Path "$env:APPDATA\musubi\config\config.toml") 'the settings stay'
+
+    # Everything above ran as an administrator. Someone who is none has to manage as well.
+    $password = [guid]::NewGuid().ToString('N').Substring(0, 10) + 'aA1!'
+    net user musubi-guest $password /add | Out-Null
+    $shared = New-Item -ItemType Directory -Force C:\Users\Public\musubi-smoke
+    Copy-Item $setup "$shared\musubi.msi"
+    $guest = [pscredential]::new('musubi-guest', (ConvertTo-SecureString $password -AsPlainText -Force))
+    icacls $shared /grant 'musubi-guest:(OI)(CI)M' | Out-Null
+    # Windows Server keeps such users from any MSI (error 1625). Windows 10 and 11 do not.
+    $policy = 'HKLM:\Software\Policies\Microsoft\Windows\Installer'
+    New-Item $policy -Force | Out-Null
+    Set-ItemProperty $policy DisableMSI 0 -Type DWord
+    $run = Start-Process msiexec -Credential $guest -LoadUserProfile -WorkingDirectory $shared -Wait -PassThru `
+        -ArgumentList '/i', "$shared\musubi.msi", '/qn', '/norestart', '/l*v', "$shared\guest.log"
+    Copy-Item "$shared\guest.log" $out -ErrorAction SilentlyContinue
+    $installed = Test-Path C:\Users\musubi-guest*\AppData\Local\Programs\Musubi\bin\musubi.exe
+    if ($run.ExitCode -or -not $installed) {
+        Write-Host "msiexec ended with $($run.ExitCode)"
+        Get-Content "$shared\guest.log" -ErrorAction SilentlyContinue |
+            Select-String 'error|return value 3|ALLUSERS|MSIINSTALLPERUSER|privileged|LocalAppDataFolder|INSTALLFOLDER' | Select-Object -Last 40 | Out-Host
+    }
+    Assert ($run.ExitCode -eq 0 -and $installed) 'someone without administrator rights can install it'
 }
 finally {
     Save-Screen 'last'
