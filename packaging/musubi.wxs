@@ -20,7 +20,6 @@
     <Property Id="ARPPRODUCTICON" Value="Musubi.ico" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/Koxility/musubi-windows" />
     <Property Id="ARPHELPLINK" Value="https://github.com/Koxility/musubi-windows/issues" />
-    <Property Id="ARPNOMODIFY" Value="1" />
 
     <!-- Where an earlier version sits, so this one goes to the same place. -->
     <Property Id="INSTALLEDAT">
