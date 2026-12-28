@@ -15,6 +15,8 @@ const TRAY_WAIT: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone)]
 pub enum Msg {
     Opened,
+    /// The size of the screen a new window opened on.
+    Screen(Option<iced::Size>),
     CloseRequested(Id),
     /// The tray had its time to appear after a start without a window.
     TrayDue,
@@ -73,9 +75,19 @@ fn take_size(app: &mut App, reported: iced::Size) -> bool {
 /// Size of a new window.
 pub const SIZE: iced::Size = iced::Size::new(1360.0, 880.0);
 
+/// Height the title bar and the taskbar take from the screen.
+const BARS: f32 = 80.0;
+
+/// Whether a new window has room on a screen of this size. Laptops that enlarge everything
+/// to 150 % often have less.
+fn fits(screen: iced::Size) -> bool {
+    SIZE.width <= screen.width && SIZE.height + BARS <= screen.height
+}
+
 fn settings() -> window::Settings {
     window::Settings {
         size: SIZE,
+        position: window::Position::Centered,
         min_size: Some(iced::Size::new(960.0, 620.0)),
         icon: logo::window_icon(),
         // Musubi decides itself what closing the window means.
@@ -132,7 +144,15 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
         // The widgets of the new window know nothing of the old one's scroll positions.
         Msg::Measured(size) => measured(app, size),
-        Msg::Opened => app.restore_scroll(),
+        Msg::Opened => {
+            let screen = app.window.map_or(Task::none(), |id| {
+                window::monitor_size(id).map(|size| Message::Window(Msg::Screen(size)))
+            });
+            Task::batch([app.restore_scroll(), screen])
+        }
+        Msg::Screen(Some(screen)) if !fits(screen * app.scale) => app
+            .window
+            .map_or(Task::none(), |id| window::maximize(id, true)),
         Msg::CloseRequested(id) if app.window == Some(id) => {
             if !app.core.stays_in_background() {
                 return quit(app);
@@ -150,7 +170,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
                 show(app)
             }
         }
-        Msg::CloseRequested(_) | Msg::TrayDue => Task::none(),
+        Msg::CloseRequested(_) | Msg::Screen(_) | Msg::TrayDue => Task::none(),
     }
 }
 
@@ -168,6 +188,13 @@ mod tests {
         assert!(scale(3440.0, 1400.0) < 1.23, "a wide window is not tall");
         assert_eq!(scale(20_000.0, 20_000.0), 1.6);
         assert_eq!(scale(0.0, 0.0), 1.0);
+    }
+
+    #[test]
+    fn a_window_too_large_for_the_screen_is_noticed() {
+        assert!(fits(iced::Size::new(1920.0, 1080.0)));
+        assert!(!fits(iced::Size::new(1280.0, 720.0)), "Full HD at 150 %");
+        assert!(!fits(iced::Size::new(1366.0, 768.0)));
     }
 
     #[tokio::test]

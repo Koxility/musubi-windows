@@ -63,6 +63,9 @@ function Get-Listed {
 
 function Get-Musubi { Get-Process musubi -ErrorAction SilentlyContinue }
 
+# By its title, because the toolkit always has a helper window that nobody sees.
+function Test-Window { [bool](Get-Musubi | Where-Object MainWindowTitle -eq 'Musubi') }
+
 # Programs the build needs, built while its GStreamer is still on the path.
 function Get-TestProgram([string[]]$target) {
     cargo test @target --locked --no-run --message-format=json 2>$null | ForEach-Object { $_ | ConvertFrom-Json } |
@@ -100,7 +103,7 @@ try {
 
     # The release build: one window, however often it is started.
     Start-Process "$bin\musubi.exe"
-    Assert (Wait-Until { (Get-Musubi) -and (Get-Musubi).MainWindowHandle -ne 0 }) 'the app opens a window'
+    Assert (Wait-Until { Test-Window }) 'the app opens a window'
     Start-Sleep 5
     Save-Screen 'first-start'
     $first = (Get-Musubi).Id
@@ -116,16 +119,18 @@ try {
     Assert ($updater.WaitForExit(120000)) 'the update is downloaded and checked'
     Assert (Wait-Until { (Get-Musubi) -and (Get-Musubi).Id -ne $first } 180) 'the update starts the new version'
     Start-Sleep 5
-    Assert ((Get-Musubi).MainWindowHandle -eq 0) 'the new version starts in the tray'
+    Assert (-not (Test-Window)) 'the new version starts in the tray'
     $versions = @(Get-Installed)
     Assert ($versions.Count -eq 1 -and $versions[0] -ne $before -and @(Get-Listed).Count -eq 1) 'Windows lists only the new version'
     Assert ((Get-ChildItem "$app\lib\gstreamer-1.0").Count -gt 30) 'all plugins are there after the update'
     Remove-Item "$bin\update-test.exe"
     Start-Process "$bin\musubi.exe"
-    Assert (Wait-Until { (Get-Musubi | Where-Object MainWindowHandle -ne 0) }) 'a later start brings the window back'
+    Assert (Wait-Until { Test-Window }) 'a later start brings the window back'
     & "$bin\musubi-cli.exe" quit
     Assert ($LASTEXITCODE -eq 0 -and (Wait-Until { -not (Get-Musubi) } 10)) 'the command line ends the app'
 
+    # Room for the whole window in the pictures.
+    powershell.exe -NoProfile -Command 'Set-DisplayResolution -Width 1920 -Height 1080 -Force' | Out-Null
     # The debug build talks to the demo servers, with the libraries of the setup.
     Copy-Item target\debug\musubi.exe "$bin\musubi-demo.exe"
     $video = (Resolve-Path crates\musubi-gui\tests\media\h264-aac-ass.mkv).Path
