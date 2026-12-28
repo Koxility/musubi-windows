@@ -252,14 +252,13 @@ mod tests {
     }
 
     #[test]
-    fn long_names_stay_within_the_file_name_limit() {
+    fn long_names_leave_room_for_the_downloads_folder() {
         for long in ["x".repeat(400), "葬送のフリーレン".repeat(40)] {
             let path = download_file(&long, Some(1), Some(1), &long, "mkv");
-            for part in path.components() {
-                let part = part.as_os_str().to_string_lossy();
-                assert!(part.len() <= 255, "{}", part.len());
-                assert!(!part.contains('\u{fffd}'), "cut inside a character");
-            }
+            let part = part_path(&path).to_string_lossy().into_owned();
+            let length = part.encode_utf16().count();
+            assert!(length <= 190, "{length}");
+            assert!(!part.contains('\u{fffd}'), "cut inside a character");
         }
     }
 

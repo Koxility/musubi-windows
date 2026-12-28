@@ -789,7 +789,7 @@ async fn without_a_player_playback_fails_with_a_hint() {
         matches!(error, CoreError::Player(PlayerError::Unavailable(_))),
         "{error}"
     );
-    assert!(error.to_string().contains("GStreamer"), "{error}");
+    assert!(error.to_string().contains("setup"), "{error}");
     assert!(!core.is_playing());
 }
 
