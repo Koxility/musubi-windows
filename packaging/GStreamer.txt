@@ -1,0 +1,11 @@
+Musubi plays videos with GStreamer and the libraries it builds on, such as GLib, FFmpeg and
+libass. Their DLLs in "bin" and "lib" come unchanged from the official GStreamer binaries for
+Windows. Most of them, GStreamer, GLib and FFmpeg included, are licensed under the GNU Lesser
+General Public License (LGPL), version 2.1 or later:
+
+    https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html
+
+You may replace these DLLs with your own builds. The sources are at:
+
+    https://gstreamer.freedesktop.org/src/
+    https://gitlab.freedesktop.org/gstreamer/cerbero   (build recipes with all other sources)
