@@ -46,9 +46,11 @@ function Invoke-Msi([string]$what, [string[]]$arguments) {
 # What Windows Installer knows by the name of Musubi: the version of each entry.
 function Get-Installed {
     $installer = New-Object -ComObject WindowsInstaller.Installer
-    foreach ($code in $installer.Products) {
-        if ($installer.ProductInfo($code, 'InstalledProductName') -eq 'Musubi') {
-            $installer.ProductInfo($code, 'VersionString')
+    # By name, because PowerShell sees no members on this object.
+    $read = { param($name, $arguments) $installer.GetType().InvokeMember($name, 'GetProperty', $null, $installer, $arguments) }
+    foreach ($code in @(& $read 'Products' $null)) {
+        if ((& $read 'ProductInfo' @($code, 'InstalledProductName')) -eq 'Musubi') {
+            & $read 'ProductInfo' @($code, 'VersionString')
         }
     }
 }
