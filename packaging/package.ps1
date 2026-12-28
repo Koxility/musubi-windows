@@ -86,7 +86,7 @@ $text = (Get-Content LICENSE -Raw) -replace '([\\{}])', '\$1' -replace "`r?`n`r?
 
 $wix = "$env:WIX\bin"
 function Invoke-Wix([string]$tool) {
-    & "$wix\$tool.exe" -nologo @args
+    & "$wix\$tool.exe" @args -nologo
     if ($LASTEXITCODE) { throw "$tool failed" }
 }
 Invoke-Wix heat dir dist\stage -cg Files -dr INSTALLFOLDER -srd -sreg -scom -sfrag -ag -platform x64 -var var.Stage -out dist\files.wxs
@@ -94,8 +94,8 @@ function New-Setup([string]$number, [string]$file, [string]$compression) {
     Invoke-Wix candle -arch x64 -ext WixUtilExtension "-dVersion=$number" -dStage=dist\stage -out dist\ packaging\musubi.wxs dist\files.wxs
     # These checks ask every file in a user's profile for a registry value of its own, which only
     # matters when several users share one installation.
-    Invoke-Wix light -ext WixUIExtension -ext WixUtilExtension -cultures:en-us -spdb "-dcl:$compression" `
-        -sice:ICE38 -sice:ICE64 -sice:ICE91 -sice:ICE61 `
+    Invoke-Wix light -ext WixUIExtension -ext WixUtilExtension "-cultures:en-us" -spdb "-dcl:$compression" `
+        "-sice:ICE38" "-sice:ICE64" "-sice:ICE91" "-sice:ICE61" `
         -out $file dist\musubi.wixobj dist\files.wixobj
 }
 New-Setup $Version "dist\musubi-$Version-x86_64.msi" high
