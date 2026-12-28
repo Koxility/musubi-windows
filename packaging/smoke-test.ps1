@@ -43,9 +43,20 @@ function Invoke-Msi([string]$what, [string[]]$arguments) {
     Assert ($run.ExitCode -eq 0) "$what succeeds"
 }
 
+# What Windows Installer knows by the name of Musubi: the version of each entry.
 function Get-Installed {
-    Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\* |
-        Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq 'Musubi' }
+    $installer = New-Object -ComObject WindowsInstaller.Installer
+    foreach ($code in $installer.Products) {
+        if ($installer.ProductInfo($code, 'InstalledProductName') -eq 'Musubi') {
+            $installer.ProductInfo($code, 'VersionString')
+        }
+    }
+}
+
+# The entries under Settings > Apps.
+function Get-Listed {
+    'HKCU:', 'HKLM:' | ForEach-Object { Get-ChildItem "$_\Software\Microsoft\Windows\CurrentVersion\Uninstall" -ErrorAction SilentlyContinue } |
+        Where-Object { $_.GetValue('DisplayName') -eq 'Musubi' }
 }
 
 function Get-Musubi { Get-Process musubi -ErrorAction SilentlyContinue }
@@ -64,7 +75,9 @@ Assert ($LASTEXITCODE -eq 0) 'the test programs build'
 
 Invoke-Msi 'installing' @('/i', "`"$setup`"")
 Assert (Test-Path "$bin\musubi.exe") 'the program is installed'
-$before = (Get-Installed).DisplayVersion
+$before = Get-Installed
+Get-Listed | ForEach-Object { Write-Host "listed at $($_.Name)" }
+Assert (@(Get-Listed).Count -eq 1) 'Windows lists it among the apps'
 Assert (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Musubi.lnk") 'the start menu has Musubi'
 Assert (Test-Path 'HKCU:\Software\Classes\AppUserModelId\Koxility.Musubi') 'notifications have a name'
 
@@ -103,7 +116,7 @@ try {
     Start-Sleep 5
     Assert ((Get-Musubi).MainWindowHandle -eq 0) 'the new version starts in the tray'
     $versions = @(Get-Installed)
-    Assert ($versions.Count -eq 1 -and $versions[0].DisplayVersion -ne $before) 'Windows lists only the new version'
+    Assert ($versions.Count -eq 1 -and $versions[0] -ne $before -and @(Get-Listed).Count -eq 1) 'Windows lists only the new version'
     Assert ((Get-ChildItem "$app\lib\gstreamer-1.0").Count -gt 30) 'all plugins are there after the update'
     Remove-Item "$bin\update-test.exe"
     Start-Process "$bin\musubi.exe"
@@ -144,6 +157,7 @@ try {
     Invoke-Msi 'uninstalling' @('/x', "`"$next`"")
     Assert (-not (Get-Musubi)) 'uninstalling closed the app'
     Assert (-not (Get-ItemProperty $run).PSObject.Properties['Musubi']) 'the autostart entry is gone'
+    Assert (-not (Get-Installed) -and -not (Get-Listed)) 'Windows no longer lists it'
     Assert (-not (Test-Path 'HKCU:\Software\Musubi')) 'the registry is clean'
     Assert (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Musubi.lnk")) 'the start menu entry is gone'
     Assert (Wait-Until { -not (Test-Path "$bin\musubi.exe") }) 'the program is gone'
