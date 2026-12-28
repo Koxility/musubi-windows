@@ -27,7 +27,7 @@ jobs:
 
       - name: Restore GStreamer
         id: gstreamer
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: C:\gstreamer
           key: gstreamer-msvc-x86_64-${{ env.GSTREAMER_VERSION }}
@@ -46,6 +46,13 @@ jobs:
           if ($setup.ExitCode) { throw "the GStreamer setup failed with $($setup.ExitCode)" }
           Remove-Item $name
 
+      - name: Keep GStreamer for the next run
+        if: steps.gstreamer.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: C:\gstreamer
+          key: ${{ steps.gstreamer.outputs.cache-primary-key }}
+
       - name: Add GStreamer to the path
         run: '"$env:GSTREAMER_1_0_ROOT_MSVC_X86_64\bin" >> $env:GITHUB_PATH'
 
@@ -56,6 +63,8 @@ jobs:
           components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
 
       - name: Format
         run: cargo fmt --all --check
