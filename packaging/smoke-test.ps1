@@ -187,7 +187,7 @@ try {
     Assert (Test-Path "$env:APPDATA\musubi\config\config.toml") 'the settings stay'
 
     # Everything above ran as an administrator. Someone who is none has to manage as well.
-    $password = [guid]::NewGuid().ToString('N').Substring(0, 12) + 'aA1!'
+    $password = [guid]::NewGuid().ToString('N').Substring(0, 10) + 'aA1!'
     net user musubi-guest $password /add | Out-Null
     $shared = New-Item -ItemType Directory -Force C:\Users\Public\musubi-smoke
     Copy-Item $setup "$shared\musubi.msi"
