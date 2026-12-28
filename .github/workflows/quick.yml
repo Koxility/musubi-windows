@@ -26,6 +26,6 @@ jobs:
           Add-Type -AssemblyName System.Drawing
           Get-ChildItem smoke -Filter *.png | ForEach-Object {
             $i = [Drawing.Image]::FromFile($_.FullName); $f = "$env:TEMP\$($_.BaseName).jpg"
-            $i.Save($f, [Drawing.Imaging.ImageFormat]::Jpeg); $i.Dispose()
+            if ($_.BaseName -eq "demo-page-3") { Copy-Item $_.FullName $f } else { $i.Save($f, [Drawing.Imaging.ImageFormat]::Jpeg) }; $i.Dispose()
             "@@FILE $($_.BaseName).jpg"; [Convert]::ToBase64String([IO.File]::ReadAllBytes($f)) -split '(.{4000})' | Where-Object { $_ }; "@@END" }
           "@@LOG"; Get-Content smoke\musubi.log, smoke\media.log -ErrorAction SilentlyContinue | Select-Object -Last 80

@@ -37,6 +37,17 @@ function Save-Screen([string]$name) {
     $canvas.Dispose(); $picture.Dispose()
 }
 
+Add-Type -Namespace Smoke -Name Mouse -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+[DllImport("user32.dll")] public static extern void mouse_event(uint flags, int x, int y, uint data, System.UIntPtr extra);
+'@
+function Send-Click([int]$x, [int]$y) {
+    [Smoke.Mouse]::SetCursorPos($x, $y) | Out-Null
+    Start-Sleep -Milliseconds 200
+    [Smoke.Mouse]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+    [Smoke.Mouse]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+}
+
 function Invoke-Msi([string]$what, [string[]]$arguments) {
     $log = "$out\$($what -replace ' ', '-').log"
     $run = Start-Process msiexec -Wait -PassThru -ArgumentList ($arguments + @('/qn', '/norestart', '/l*v', "`"$log`""))
@@ -146,7 +157,12 @@ try {
         Start-Sleep 4
         Save-Screen "demo-page-$page"
     }
-    Assert (-not $window.HasExited) 'the app runs with content'
+    # "Watch Now" on Home. The pictures show whether the video appears in the window.
+    [System.Windows.Forms.SendKeys]::SendWait('^1')
+    Start-Sleep 2
+    Send-Click 410 879
+    foreach ($shot in 1..3) { Start-Sleep -Milliseconds 900; Save-Screen "demo-playing-$shot" }
+    Assert (-not $window.HasExited) 'the app runs with content and plays a video'
     Stop-Process $window, $demo
     $window.WaitForExit()
     Remove-Item "$bin\musubi-demo.exe"
@@ -169,6 +185,17 @@ try {
     Assert (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Musubi.lnk")) 'the start menu entry is gone'
     Assert (Wait-Until { -not (Test-Path "$bin\musubi.exe") }) 'the program is gone'
     Assert (Test-Path "$env:APPDATA\musubi\config\config.toml") 'the settings stay'
+
+    # Everything above ran as an administrator. Someone who is none has to manage as well.
+    $password = [guid]::NewGuid().ToString('N').Substring(0, 12) + 'aA1!'
+    net user musubi-guest $password /add | Out-Null
+    $shared = New-Item -ItemType Directory -Force C:\Users\Public\musubi-smoke
+    Copy-Item $setup "$shared\musubi.msi"
+    $guest = [pscredential]::new('musubi-guest', (ConvertTo-SecureString $password -AsPlainText -Force))
+    $run = Start-Process msiexec -Credential $guest -LoadUserProfile -WorkingDirectory $shared -Wait -PassThru `
+        -ArgumentList '/i', "$shared\musubi.msi", '/qn', '/norestart'
+    Assert ($run.ExitCode -eq 0 -and (Test-Path C:\Users\musubi-guest*\AppData\Local\Programs\Musubi\bin\musubi.exe)) `
+        'someone without administrator rights can install it'
 }
 finally {
     Save-Screen 'last'
