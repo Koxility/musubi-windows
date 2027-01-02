@@ -2,7 +2,8 @@ name: CI
 
 on:
   push:
-    branches: ["**"]
+    # Other branches are built through their pull request, so nothing runs twice.
+    branches: ["main"]
   pull_request:
 
 concurrency:

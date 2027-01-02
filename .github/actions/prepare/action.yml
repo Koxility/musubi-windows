@@ -1,0 +1,49 @@
+# What both jobs of build.yml need first: GStreamer, the Rust toolchain and the build cache.
+name: Prepare
+description: Installs GStreamer and Rust and restores the build cache.
+
+runs:
+  using: composite
+  steps:
+    - name: Restore GStreamer
+      id: gstreamer
+      uses: actions/cache/restore@v6
+      with:
+        path: C:\gstreamer
+        key: gstreamer-msvc-x86_64-${{ env.GSTREAMER_VERSION }}
+
+    - name: Install GStreamer
+      if: steps.gstreamer.outputs.cache-hit != 'true'
+      shell: pwsh
+      run: |
+        $name = "gstreamer-1.0-msvc-x86_64-$env:GSTREAMER_VERSION.exe"
+        $url = "https://gstreamer.freedesktop.org/data/pkg/windows/$env:GSTREAMER_VERSION/msvc/$name"
+        curl.exe -fsSL --retry 5 --retry-all-errors -o $name $url
+        if ($LASTEXITCODE) { throw "could not download $url" }
+        $hash = (Get-FileHash $name -Algorithm SHA256).Hash
+        if ($hash -ne $env:GSTREAMER_SHA256) { throw "unexpected checksum $hash" }
+        $setup = Start-Process ".\$name" -Wait -PassThru -ArgumentList `
+          '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/TYPE=devel', "/DIR=$env:GSTREAMER_1_0_ROOT_MSVC_X86_64"
+        if ($setup.ExitCode) { throw "the GStreamer setup failed with $($setup.ExitCode)" }
+        Remove-Item $name
+
+    - name: Keep GStreamer for the next run
+      if: steps.gstreamer.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: C:\gstreamer
+        key: ${{ steps.gstreamer.outputs.cache-primary-key }}
+
+    - name: Add GStreamer to the path
+      shell: pwsh
+      run: '"$env:GSTREAMER_1_0_ROOT_MSVC_X86_64\bin" >> $env:GITHUB_PATH'
+
+    # Pinned so that lints added in newer Rust versions cannot break a release.
+    - uses: dtolnay/rust-toolchain@master
+      with:
+        toolchain: 1.97.0
+        components: clippy, rustfmt
+
+    - uses: Swatinem/rust-cache@v2
+      with:
+        cache-on-failure: true

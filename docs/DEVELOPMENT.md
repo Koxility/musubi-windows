@@ -44,7 +44,7 @@ cargo fmt --all --check
 
 The end-to-end tests in `crates/musubi-core/tests/e2e.rs` run against mock servers for Jellyfin and AniList and a scripted player. `plays_common_formats…` in `musubi-gui` plays the short clips in `crates/musubi-gui/tests/media` through GStreamer. No test needs the network, unless you ask for the ignored one.
 
-A push to any branch runs all of this on a Windows machine at GitHub (`.github/workflows/build.yml`). It then builds the setup, installs it and tries the installed app with `packaging/smoke-test.ps1`. The setup and pictures of the app are attached to the run.
+A pull request and a push to `main` run all of this on a Windows machine at GitHub (`.github/workflows/build.yml`). A second job meanwhile builds the setup, installs it and tries the installed app with `packaging/smoke-test.ps1`. The setup and pictures of the app are attached to the run.
 
 ## Running without real servers
 
