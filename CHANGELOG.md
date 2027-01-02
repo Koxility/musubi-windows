@@ -4,6 +4,13 @@ All notable changes to Musubi for Windows are documented here. The format follow
 
 ## [Unreleased]
 
+## [0.11.1] - 2027-01-02
+
+### Fixed
+
+- **Subtitles show every line.** With plain text subtitles (SubRip, WebVTT), a long line such as the translation of a sign hid the dialogue spoken while it was up. All lines now show at once.
+- **Position commands are followed.** A line marked `{\an8}` shows at the top instead of printing the command.
+
 ## [0.11.0] - 2027-01-02
 
 ### Added
@@ -24,5 +31,6 @@ All notable changes to Musubi for Windows are documented here. The format follow
 - Videos are decoded on the graphics card, where it can.
 
 [Unreleased]: https://github.com/Koxility/musubi-windows/compare/v0.10.5...HEAD
+[0.11.1]: https://github.com/Koxility/Musubi-Windows/releases/tag/v0.11.1
 [0.11.0]: https://github.com/Koxility/Musubi-Windows/releases/tag/v0.11.0
 [0.10.5]: https://github.com/Koxility/musubi-windows/releases/tag/v0.10.5
