@@ -4,6 +4,12 @@ All notable changes to Musubi for Windows are documented here. The format follow
 
 ## [Unreleased]
 
+## [0.11.3] - 2027-01-02
+
+### Fixed
+
+- **Two-line subtitles sit close together again.** Files with Windows line breaks left an empty line between the two.
+
 ## [0.11.2] - 2027-01-02
 
 ### Added
@@ -46,6 +52,7 @@ All notable changes to Musubi for Windows are documented here. The format follow
 - Videos are decoded on the graphics card, where it can.
 
 [Unreleased]: https://github.com/Koxility/musubi-windows/compare/v0.10.5...HEAD
+[0.11.3]: https://github.com/Koxility/Musubi-Windows/releases/tag/v0.11.3
 [0.11.2]: https://github.com/Koxility/Musubi-Windows/releases/tag/v0.11.2
 [0.11.1]: https://github.com/Koxility/Musubi-Windows/releases/tag/v0.11.1
 [0.11.0]: https://github.com/Koxility/Musubi-Windows/releases/tag/v0.11.0
