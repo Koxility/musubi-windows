@@ -4,6 +4,8 @@ All notable changes to Musubi for Windows are documented here. The format follow
 
 ## [Unreleased]
 
+## [0.11.0] - 2027-01-02
+
 ### Added
 
 - **German tags.** A title page shows *German* or *German Sub* when the file names of its movie or episodes say so (`German`, `German Dub`, `German Sub`, in any case and with spaces, dots, hyphens or underscores). Episodes carry their own tag when they differ.
@@ -22,4 +24,5 @@ All notable changes to Musubi for Windows are documented here. The format follow
 - Videos are decoded on the graphics card, where it can.
 
 [Unreleased]: https://github.com/Koxility/musubi-windows/compare/v0.10.5...HEAD
+[0.11.0]: https://github.com/Koxility/Musubi-Windows/releases/tag/v0.11.0
 [0.10.5]: https://github.com/Koxility/musubi-windows/releases/tag/v0.10.5
