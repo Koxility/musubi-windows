@@ -128,7 +128,8 @@ try {
     Copy-Item $update "$bin\update-test.exe"
     $updater = Start-Process "$bin\update-test.exe" -PassThru -NoNewWindow -ArgumentList 'updates_itself', '--ignored', '--nocapture'
     Assert ($updater.WaitForExit(120000)) 'the update is downloaded and checked'
-    Assert (Wait-Until { (Get-Musubi) -and (Get-Musubi).Id -ne $first } 180) 'the update starts the new version'
+    # Asked once per round: the old process can end between two questions.
+    Assert (Wait-Until { $now = Get-Musubi; $now -and $now.Id -ne $first } 180) 'the update starts the new version'
     Start-Sleep 5
     Assert (-not (Test-Window)) 'the new version starts in the tray'
     $versions = @(Get-Installed)
